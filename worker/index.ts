@@ -1,15 +1,248 @@
-export default {
-  async fetch(request) {
-    const url = new URL(request.url)
+// Количества в базе хранятся в сотых долях: 150 = 1,5
+import { authenticate } from './auth'
+const SCALE = 100
+const MAX_QTY = 1_000_000
 
-    if (url.pathname === '/api/hello') {
-      return Response.json({
-        message: 'Привет от Cloudflare Worker!',
-        time: new Date().toISOString(),
-        colo: (request as Request & { cf?: { colo?: string } }).cf?.colo ?? 'local',
+class ApiError extends Error {
+  status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
+// --- Проверка входных данных ---
+
+async function readJson(request: Request) {
+  if (!request.headers.get('content-type')?.startsWith('application/json')) {
+    throw new ApiError(415, 'Нужен Content-Type: application/json')
+  }
+  const body: unknown = await request.json().catch(() => null)
+  if (!body || typeof body !== 'object') {
+    throw new ApiError(400, 'Неверный JSON')
+  }
+  return body as Record<string, unknown>
+}
+
+function text(value: unknown, field: string, required = true) {
+  const result = typeof value === 'string' ? value.trim() : ''
+  if (required && !result) throw new ApiError(400, `Заполните поле «${field}»`)
+  if (result.length > 200) throw new ApiError(400, `Поле «${field}» слишком длинное`)
+  return result
+}
+
+// Переводит 1.5 в 150
+function toHundredths(value: unknown, field: string, allowZero = false) {
+  if (typeof value !== 'number' || !(value >= 0) || value > MAX_QTY) {
+    throw new ApiError(400, `${field}: введите число от 0 до ${MAX_QTY}`)
+  }
+  const result = Math.round(value * SCALE)
+  if (Math.abs(value * SCALE - result) > 1e-6) {
+    throw new ApiError(400, `${field}: не больше двух знаков после запятой`)
+  }
+  if (!allowZero && result === 0) {
+    throw new ApiError(400, `${field}: должно быть больше нуля`)
+  }
+  return result
+}
+
+// --- Товары ---
+
+async function listProducts(env: Env) {
+  const { results } = await env.DB.prepare(
+    `SELECT p.id, p.sku, p.name, p.category, p.unit, p.price,
+            p.min_qty / 100.0 AS minQty,
+            COALESCE(SUM(m.qty), 0) / 100.0 AS stock,
+            COALESCE(SUM(m.qty), 0) < p.min_qty AS low
+     FROM products p
+     LEFT JOIN movements m ON m.product_id = p.id
+     GROUP BY p.id
+     ORDER BY p.category, p.name`,
+  ).all<{ stock: number; price: number; low: number }>()
+
+  return results.map((product) => ({ ...product, low: product.low === 1 }))
+}
+
+function productFields(body: Record<string, unknown>) {
+  const price = body.price ?? 0
+  if (typeof price !== 'number' || !Number.isInteger(price) || price < 0) {
+    throw new ApiError(400, 'Цена: целое число тенге')
+  }
+  return {
+    sku: text(body.sku, 'Артикул'),
+    name: text(body.name, 'Название'),
+    category: text(body.category, 'Категория'),
+    minQty: toHundredths(body.minQty ?? 0, 'Минимальный остаток', true),
+    price,
+  }
+}
+
+async function createProduct(request: Request, env: Env) {
+  const body = await readJson(request)
+  const p = productFields(body)
+  if (body.unit !== 'м' && body.unit !== 'шт') {
+    throw new ApiError(400, 'Единица: «м» или «шт»')
+  }
+  const result = await env.DB.prepare(
+    `INSERT INTO products (sku, name, category, unit, min_qty, price)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  )
+    .bind(p.sku, p.name, p.category, body.unit, p.minQty, p.price)
+    .run()
+
+  return Response.json({ id: result.meta.last_row_id }, { status: 201 })
+}
+
+// Единицу измерения не меняем: по ней уже могли быть операции
+async function updateProduct(id: number, request: Request, env: Env) {
+  const p = productFields(await readJson(request))
+  const result = await env.DB.prepare(
+    `UPDATE products SET sku = ?, name = ?, category = ?, min_qty = ?, price = ?
+     WHERE id = ?`,
+  )
+    .bind(p.sku, p.name, p.category, p.minQty, p.price, id)
+    .run()
+
+  if (!result.meta.changes) throw new ApiError(404, 'Товар не найден')
+  return Response.json({ id })
+}
+
+// --- Операции ---
+
+// in: приход, out: расход, adjust: qty = фактический остаток после пересчёта
+async function addMovement(request: Request, env: Env) {
+  const body = await readJson(request)
+  const { productId, type } = body
+  if (type !== 'in' && type !== 'out' && type !== 'adjust') {
+    throw new ApiError(400, 'Тип операции: in, out или adjust')
+  }
+  if (!Number.isInteger(productId)) throw new ApiError(400, 'Не выбран товар')
+  const qty = toHundredths(body.qty, 'Количество', type === 'adjust')
+  const comment = text(body.comment, 'Комментарий', false)
+
+  const product = await env.DB.prepare('SELECT unit FROM products WHERE id = ?')
+    .bind(productId)
+    .first<{ unit: string }>()
+  if (!product) throw new ApiError(404, 'Товар не найден')
+  if (product.unit === 'шт' && qty % SCALE !== 0) {
+    throw new ApiError(400, 'Штучный товар: нужно целое количество')
+  }
+
+  const stock = '(SELECT COALESCE(SUM(qty), 0) FROM movements WHERE product_id = ?1)'
+  const sql = {
+    in: { delta: '?3', guard: 'TRUE' },
+    out: { delta: '-?3', guard: `${stock} >= ?3` },
+    adjust: { delta: `?3 - ${stock}`, guard: `${stock} <> ?3` },
+  }[type]
+
+  // Проверка и запись одним запросом, чтобы два расхода не увели склад в минус
+    const author = decodeURIComponent(request.headers.get('x-user') ?? '')
+  const result = await env.DB.prepare(
+    `INSERT INTO movements (product_id, type, qty, comment, author)
+     SELECT ?1, ?2, ${sql.delta}, ?4, ?5 WHERE ${sql.guard}`,
+  )
+    .bind(productId, type, qty, comment, author)
+    .run()
+
+  if (!result.meta.changes) {
+    throw new ApiError(
+      409,
+      type === 'out' ? 'Недостаточно товара на складе' : 'Остаток уже такой',
+    )
+  }
+  return Response.json({ ok: true }, { status: 201 })
+}
+
+async function listMovements(productId: string | null, env: Env) {
+  const { results } = await env.DB.prepare(
+    `SELECT m.id, m.product_id AS productId, p.name, p.unit, m.type,
+            m.qty / 100.0 AS qty, m.comment, m.author,
+            replace(m.created_at, ' ', 'T') || 'Z' AS createdAt
+     FROM movements m
+     JOIN products p ON p.id = m.product_id
+     WHERE ?1 IS NULL OR m.product_id = ?1
+     ORDER BY m.id DESC
+     LIMIT 100`,
+  )
+    .bind(productId === null ? null : Number(productId))
+    .all()
+
+  return results
+}
+
+// --- Сводка ---
+
+async function getStats(env: Env) {
+  const products = await listProducts(env)
+  return {
+    positions: products.length,
+    low: products.filter((p) => p.low).length,
+    totalValue: Math.round(products.reduce((sum, p) => sum + p.stock * p.price, 0)),
+  }
+}
+
+// --- Маршруты ---
+
+async function route(request: Request, env: Env) {
+  const { pathname, searchParams } = new URL(request.url)
+  const method = request.method
+  const productId = pathname.match(/^\/api\/products\/(\d+)$/)?.[1]
+
+  if (pathname === '/api/products' && method === 'GET') {
+    return Response.json(await listProducts(env))
+  }
+  if (pathname === '/api/products' && method === 'POST') {
+    return createProduct(request, env)
+  }
+  if (productId && method === 'PUT') {
+    return updateProduct(Number(productId), request, env)
+  }
+  if (pathname === '/api/movements' && method === 'GET') {
+    return Response.json(await listMovements(searchParams.get('productId'), env))
+  }
+  if (pathname === '/api/movements' && method === 'POST') {
+    return addMovement(request, env)
+  }
+  if (pathname === '/api/stats' && method === 'GET') {
+    return Response.json(await getStats(env))
+  }
+  throw new ApiError(404, 'Не найдено')
+}
+
+export default {
+  async fetch(request, env) {
+    const user = await authenticate(request, env)
+    if (user === null) {
+      return new Response('Нужен пароль', {
+        status: 401,
+        headers: {
+          'WWW-Authenticate': 'Basic realm="Sklad", charset="UTF-8"',
+          'Content-Type': 'text/plain; charset=utf-8',
+        },
       })
     }
 
-    return new Response(null, { status: 404 })
+    // Сами файлы сайта отдаём только после входа
+    if (!new URL(request.url).pathname.startsWith('/api/')) {
+      return env.ASSETS.fetch(request)
+    }
+
+    // Имя для истории операций подставляет только сервер
+    const verified = new Request(request)
+    verified.headers.set('x-user', encodeURIComponent(user))
+
+    try {
+      return await route(verified, env)
+    } catch (error) {
+      if (error instanceof ApiError) {
+        return Response.json({ error: error.message }, { status: error.status })
+      }
+      if (String(error).includes('UNIQUE')) {
+        return Response.json({ error: 'Такой артикул уже есть' }, { status: 409 })
+      }
+      console.error(error)
+      return Response.json({ error: 'Ошибка сервера' }, { status: 500 })
+    }
   },
-} satisfies ExportedHandler
+} satisfies ExportedHandler<Env>

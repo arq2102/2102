@@ -1,0 +1,39 @@
+export type Unit = 'м' | 'шт'
+export type MovementType = 'in' | 'out' | 'adjust'
+
+export type Product = {
+  id: number
+  sku: string
+  name: string
+  category: string
+  unit: Unit
+  price: number
+  minQty: number
+  stock: number
+  low: boolean
+}
+
+export type Movement = {
+  id: number
+  productId: number
+  name: string
+  unit: Unit
+  type: MovementType
+  qty: number
+  comment: string
+  author: string
+  createdAt: string
+}
+
+export async function api<T>(path: string, method = 'GET', body?: unknown) {
+  const res = await fetch(`/api${path}`, {
+    method,
+    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const data = (await res.json().catch(() => null)) as { error?: string } | null
+  if (!res.ok) throw new Error(data?.error ?? `Ошибка ${res.status}`)
+  return data as T
+}
+
+export const formatNumber = (value: number) => value.toLocaleString('ru-RU')
