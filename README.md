@@ -27,7 +27,7 @@ main.tsx
     │   └── Card → CardContent
     │       └── ProductRow ×N
     │           ├── ProductImage
-    │           ├── Badge       «мало»
+    │           ├── StockBadge → Badge   «отсутствует», «мало», «много»
     │           └── Button ×3   «Приход», «Расход», «Пересчёт»
     ├── HistoryList
     │   └── Card → CardHeader → CardTitle, CardContent

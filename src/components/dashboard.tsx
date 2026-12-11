@@ -100,6 +100,20 @@ function ProductImage({ sku }: { sku: string }) {
   )
 }
 
+// «Много» — когда на складе минимум в два раза больше минимального остатка
+function StockBadge({ product }: { product: Product }) {
+  if (product.stock === 0) {
+    return <Badge className="bg-red-600 text-white">отсутствует</Badge>
+  }
+  if (product.low) {
+    return <Badge variant="destructive">мало</Badge>
+  }
+  if (product.minQty > 0 && product.stock >= product.minQty * 2) {
+    return <Badge className="bg-green-100 text-green-700">много</Badge>
+  }
+  return null
+}
+
 function ProductRow({ product, onEdit, onMovement }: ProductActions & { product: Product }) {
   return (
     <div className="flex flex-wrap items-center gap-3 py-3">
@@ -111,7 +125,7 @@ function ProductRow({ product, onEdit, onMovement }: ProductActions & { product:
         </div>
       </button>
       <div className="flex items-center gap-2">
-        {product.low && <Badge variant="destructive">мало</Badge>}
+        <StockBadge product={product} />
         <span className="min-w-20 text-right font-semibold tabular-nums">
           {formatNumber(product.stock)} {product.unit}
         </span>
