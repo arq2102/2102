@@ -23,12 +23,9 @@ main.tsx
     │       └── Card → CardHeader → CardDescription, CardTitle
     ├── Button ×2               вкладки «Остатки» и «История»
     ├── Filters                 Input, select, checkbox
-    ├── StockList
-    │   └── Card → CardContent
-    │       └── ProductRow ×N
-    │           ├── ProductImage
-    │           ├── StockBadge → Badge   «отсутствует», «мало», «много»
-    │           └── Button ×3   «Приход», «Расход», «Пересчёт»
+    ├── ProductRow ×N           остаток в useState
+    │   ├── Badge               «мало»
+    │   └── Button ×2           «−» и «+»
     ├── HistoryList
     │   └── Card → CardHeader → CardTitle, CardContent
     │       └── HistoryRow ×N

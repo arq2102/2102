@@ -92,6 +92,7 @@ export default function App() {
                 name={product.name}
                 category={product.category}
                 initialStock={product.stock}
+                minStock={product.minQty}
               />
             ))}
           </div>
