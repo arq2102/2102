@@ -34,11 +34,15 @@ export function ProductRow({ name, category, initialStock, minStock }: ProductRo
         disabled={stock === 0}
         onClick={() => changeStock(-1)}
       >
-        −
+        −1
       </Button>
       <Button size="sm" variant="outline" aria-label="Увеличить остаток" onClick={() => changeStock(1)}>
-        +
+        +1
+      </Button>
+      <Button size="sm" variant="outline" aria-label="Увеличить остаток" onClick={() => changeStock(2)}>
+        +2
       </Button>
     </div>
   )
+
 }
