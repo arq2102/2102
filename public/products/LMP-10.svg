@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<rect width="64" height="64" rx="12" fill="#fefce8"/>
+
+<circle cx="32" cy="22" r="17" fill="#fde68a" opacity="0.6"/>
+<circle cx="32" cy="22" r="12" fill="#facc15"/>
+<path d="M23.6 30.4L27 39h10l3.3999999999999986 -8.600000000000001Z" fill="#facc15"/>
+<path d="M28 32l4-8 4 8" fill="none" stroke="#a16207" stroke-width="1.5"/>
+<rect x="26" y="38" width="12" height="10" rx="2" fill="#9ca3af"/>
+<path d="M26 41h12M26 45h12" stroke="#4b5563" stroke-width="1.5"/>
+<text x="32" y="59" font-family="Arial, sans-serif" font-size="11" font-weight="700" text-anchor="middle" fill="#111">10 Вт</text>
+</svg>

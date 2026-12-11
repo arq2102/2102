@@ -213,15 +213,8 @@ async function route(request: Request, env: Env) {
 export default {
   async fetch(request, env) {
     const user = await authenticate(request, env)
-    if (user === null) {
-      return new Response('Нужен пароль', {
-        status: 401,
-        headers: {
-          'WWW-Authenticate': 'Basic realm="Sklad", charset="UTF-8"',
-          'Content-Type': 'text/plain; charset=utf-8',
-        },
-      })
-    }
+    
+        if (user instanceof Response) return user
 
     // Сами файлы сайта отдаём только после входа
     if (!new URL(request.url).pathname.startsWith('/api/')) {
