@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Filters, Header, HistoryList, StatsCards, StockList } from '@/components/dashboard'
+import { Filters, Header, HistoryList, StatsCards } from '@/components/dashboard'
 import { MovementForm, ProductForm } from '@/components/forms'
+import { ProductRow } from '@/components/ProductRow'
 import { Button } from '@/components/ui/button'
 import { api, type Movement, type MovementType, type Product } from '@/lib/api'
 
@@ -84,12 +85,16 @@ export default function App() {
             onCategoryChange={setCategory}
             onOnlyLowChange={setOnlyLow}
           />
-          <StockList
-            products={visible}
-            loading={loading}
-            onEdit={(product) => setDialog({ kind: 'product', product })}
-            onMovement={(type, product) => setDialog({ kind: 'movement', type, product })}
-          />
+          <div className="divide-y">
+            {visible.map((product) => (
+              <ProductRow
+                key={product.id}
+                name={product.name}
+                category={product.category}
+                initialStock={product.stock}
+              />
+            ))}
+          </div>
         </>
       )}
 
