@@ -23,9 +23,9 @@ main.tsx
     │       └── Card → CardHeader → CardDescription, CardTitle
     ├── Button ×2               вкладки «Остатки» и «История»
     ├── Filters                 Input, select, checkbox
-    ├── ProductRow ×N           остаток в useState
+    ├── ProductRow ×N           в useState: остаток (число) и подпись (строка)
     │   ├── Badge               «мало»
-    │   └── Button ×2           «−» и «+»
+    │   └── Button ×3           «−1», «+1», «+2»
     ├── HistoryList
     │   └── Card → CardHeader → CardTitle, CardContent
     │       └── HistoryRow ×N
