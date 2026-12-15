@@ -88,7 +88,7 @@ type ProductActions = {
   onMovement: (type: MovementType, product: Product) => void
 }
 
-function ProductImage({ sku }: { sku: string }) {
+export function ProductImage({ sku }: { sku: string }) {
   return (
     <img
       src={`/products/${encodeURIComponent(sku)}.svg`}
@@ -104,7 +104,7 @@ function ProductImage({ sku }: { sku: string }) {
 }
 
 // «Много» — когда на складе минимум в два раза больше минимального остатка
-function StockBadge({ product }: { product: Product }) {
+export function StockBadge({ product }: { product: Product }) {
   if (product.stock === 0) {
     return <Badge className="bg-red-600 text-white">отсутствует</Badge>
   }

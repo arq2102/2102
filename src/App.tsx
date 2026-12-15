@@ -111,11 +111,8 @@ export default function App() {
             {visible.map((product) => (
               <ProductRow
                 key={product.id}
-                name={product.name}
-                category={product.category}
-                stock={product.stock}
+                product={product}
                 message={rows[product.id]?.message ?? ''}
-                minStock={product.minQty}
                 onChange={(delta) => changeStock(product, delta)}
               />
             ))}
