@@ -3,7 +3,11 @@ import { Filters, Header, HistoryList, StatsCards } from '@/components/dashboard
 import { MovementForm, ProductForm } from '@/components/forms'
 import { ProductRow } from '@/components/ProductRow'
 import { Button } from '@/components/ui/button'
-import { api, type Movement, type MovementType, type Product } from '@/lib/api'
+import { api, formatNumber, type Movement, type MovementType, type Product } from '@/lib/api'
+
+// Остаток и подпись строки хранятся здесь, а не в ProductRow:
+// строка исчезает при фильтре и поиске, и её состояние пропадало бы вместе с ней
+type RowState = { stock: number; message: string }
 
 type Dialog =
   | { kind: 'movement'; type: MovementType; product: Product }
@@ -13,6 +17,7 @@ type Dialog =
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
   const [movements, setMovements] = useState<Movement[]>([])
+  const [rows, setRows] = useState<Record<number, RowState>>({})
   const [tab, setTab] = useState<'stock' | 'history'>('stock')
   const [search, setSearch] = useState('')
   const [category, setCategory] = useState('')
@@ -28,6 +33,7 @@ export default function App() {
         api<Movement[]>('/movements'),
       ])
       setProducts(nextProducts)
+      setRows(Object.fromEntries(nextProducts.map((p) => [p.id, { stock: p.stock, message: '' }])))
       setMovements(nextMovements)
       setError('')
     } catch (e) {
@@ -41,9 +47,25 @@ export default function App() {
     void load()
   }, [load])
 
+  // Товары с текущим остатком из rows: от него зависят «Заканчивается» и фильтр
+  const liveProducts = products.map((p) => {
+    const stock = rows[p.id]?.stock ?? p.stock
+    return { ...p, stock, low: stock < p.minQty }
+  })
+
+  function changeStock(product: Product, delta: number) {
+    const current = rows[product.id]?.stock ?? product.stock
+    // Остаток не может быть меньше нуля
+    const next = Math.max(0, current + delta)
+    const changed = formatNumber(Math.abs(next - current))
+    const message = delta > 0 ? `Добавили ${changed}` : `Списали ${changed}`
+    setRows((prev) => ({ ...prev, [product.id]: { stock: next, message } }))
+    console.log(product.name, next)
+  }
+
   const categories = [...new Set(products.map((p) => p.category))]
   const query = search.trim().toLowerCase()
-  const visible = products.filter(
+  const visible = liveProducts.filter(
     (p) =>
       (!category || p.category === category) &&
       (!onlyLow || p.low) &&
@@ -60,7 +82,7 @@ export default function App() {
         </Button>
       </Header>
 
-      <StatsCards products={products} />
+      <StatsCards products={liveProducts} />
 
       <div className="flex gap-2">
         <Button variant={tab === 'stock' ? 'default' : 'outline'} onClick={() => setTab('stock')}>
@@ -91,8 +113,10 @@ export default function App() {
                 key={product.id}
                 name={product.name}
                 category={product.category}
-                initialStock={product.stock}
+                stock={product.stock}
+                message={rows[product.id]?.message ?? ''}
                 minStock={product.minQty}
+                onChange={(delta) => changeStock(product, delta)}
               />
             ))}
           </div>

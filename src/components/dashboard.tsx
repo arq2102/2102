@@ -26,8 +26,11 @@ function StatCard({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
+// «Заканчивается» — товары, у которых на складе меньше этого количества
+const ENDING_LIMIT = 3
+
 export function StatsCards({ products }: { products: Product[] }) {
-  const low = products.filter((p) => p.low).length
+  const low = products.filter((p) => p.stock < ENDING_LIMIT).length
   const total = Math.round(products.reduce((sum, p) => sum + p.stock * p.price, 0))
 
   return (
