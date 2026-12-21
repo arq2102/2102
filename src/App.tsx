@@ -14,6 +14,18 @@ type Dialog =
   | { kind: 'product'; product: Product | null }
   | null
 
+// Ключ, под которым остатки лежат в localStorage
+const STORAGE_KEY = 'stocks'
+
+// Сохранённые остатки: { id товара: остаток }. Пусто или испорчено — пустой объект
+function readStocks(): Record<number, number> {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
+  } catch {
+    return {}
+  }
+}
+
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
   const [movements, setMovements] = useState<Movement[]>([])
@@ -33,7 +45,13 @@ export default function App() {
         api<Movement[]>('/movements'),
       ])
       setProducts(nextProducts)
-      setRows(Object.fromEntries(nextProducts.map((p) => [p.id, { stock: p.stock, message: '' }])))
+      // Остаток берём из localStorage, а если там пусто — начальный (p.stock из базы)
+      const saved = readStocks()
+      setRows(
+        Object.fromEntries(
+          nextProducts.map((p) => [p.id, { stock: saved[p.id] ?? p.stock, message: '' }]),
+        ),
+      )
       setMovements(nextMovements)
       setError('')
     } catch (e) {
@@ -46,6 +64,15 @@ export default function App() {
   useEffect(() => {
     void load()
   }, [load])
+
+  // Сохраняем остатки, когда они меняются
+  useEffect(() => {
+    // Пока товары не загружены, rows пуст: не затираем сохранённое
+    if (Object.keys(rows).length === 0) return
+    const stocks = Object.fromEntries(Object.entries(rows).map(([id, row]) => [id, row.stock]))
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(stocks))
+    console.log('сохраняю остатки')
+  }, [rows])
 
   // Товары с текущим остатком из rows: от него зависят «Заканчивается» и фильтр
   const liveProducts = products.map((p) => {
