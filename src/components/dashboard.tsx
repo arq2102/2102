@@ -32,12 +32,15 @@ const ENDING_LIMIT = 3
 export function StatsCards({ products }: { products: Product[] }) {
   const low = products.filter((p) => p.stock < ENDING_LIMIT).length
   const total = Math.round(products.reduce((sum, p) => sum + p.stock * p.price, 0))
+  // Не состояние: вычисляется из остатков при каждой перерисовке
+  const quantity = products.reduce((sum, p) => sum + p.stock, 0)
 
   return (
-    <div className="grid gap-3 sm:grid-cols-3">
+    <div className="grid gap-3 sm:grid-cols-4">
       <StatCard label="Позиций">{formatNumber(products.length)}</StatCard>
       <StatCard label="Заканчивается">{formatNumber(low)}</StatCard>
       <StatCard label="Стоимость склада, ₸">{formatNumber(total)}</StatCard>
+      <StatCard label="Всего на складе">{formatNumber(quantity)}</StatCard>
     </div>
   )
 }
