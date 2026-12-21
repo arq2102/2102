@@ -53,6 +53,14 @@ export default function App() {
     return { ...p, stock, low: stock < p.minQty }
   })
 
+  // Всего на складе: сумма остатков всех товаров
+  const quantity = liveProducts.reduce((sum, p) => sum + p.stock, 0)
+
+  // Заголовок вкладки браузера обновляется, только когда меняется quantity
+  useEffect(() => {
+    document.title = `Всего товаров: ${formatNumber(quantity)}`
+  }, [quantity])
+
   function changeStock(product: Product, delta: number) {
     const current = rows[product.id]?.stock ?? product.stock
     // Остаток не может быть меньше нуля
