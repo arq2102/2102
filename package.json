@@ -8,6 +8,7 @@
     "build": "vite build && tsc -b",
     "lint": "oxlint",
     "preview": "vite preview",
+    "images": "node scripts/upload-images.mjs",
     "deploy": "npm run build && cf deploy"
   },
   "dependencies": {

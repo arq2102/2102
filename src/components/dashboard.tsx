@@ -94,12 +94,7 @@ type ProductActions = {
 export function ProductImage({ sku }: { sku: string }) {
   return (
     <img
-      src={`/products/${encodeURIComponent(sku)}.svg`}
-      onError={(e) => {
-        if (!e.currentTarget.src.endsWith('default.svg')) {
-          e.currentTarget.src = '/products/default.svg'
-        }
-      }}
+      src={`/api/images/${encodeURIComponent(sku)}`}
       alt=""
       className="size-14 shrink-0"
     />

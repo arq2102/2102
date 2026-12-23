@@ -7,6 +7,7 @@ export default defineConfig({
 		entrypoint: "worker/index.ts",
 		env: {
 			DB: bindings.d1({ name: "sklad-db", id: "a6db591f-6af3-424e-aed6-4e5d765c365f" }),
+			IMAGES: bindings.kv({ id: "6a0494a63c064a3c91cd4d3008c349f6" }),
 			ASSETS: bindings.assets(),
 			APP_PASSWORD: bindings.secret(),
 		},

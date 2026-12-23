@@ -224,6 +224,32 @@ async function changeStock(request: Request, env: Env, ctx: ExecutionContext) {
   return Response.json(await getStock(env))
 }
 
+// --- Рисунки ---
+
+// Рисунки лежат в KV, ключ — артикул. Для товара без рисунка отдаём default
+async function getImage(encodedSku: string, env: Env) {
+  let sku = 'default'
+  try {
+    sku = decodeURIComponent(encodedSku)
+  } catch {
+    // Испорченный адрес: останется default
+  }
+  // Ключ в KV не длиннее 512 байт
+  const known = sku && new TextEncoder().encode(sku).length <= 512
+  const image = (known && (await env.IMAGES.get(sku))) || (await env.IMAGES.get('default'))
+  if (!image) throw new ApiError(404, 'Рисунок не найден')
+
+  return new Response(image, {
+    headers: {
+      'Content-Type': 'image/svg+xml',
+      'Cache-Control': 'private, max-age=3600',
+      // SVG — это документ: запрещаем в нём скрипты
+      'Content-Security-Policy': "default-src 'none'",
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
+}
+
 // --- Сводка ---
 
 async function getStats(env: Env) {
@@ -268,6 +294,10 @@ async function route(request: Request, env: Env, ctx: ExecutionContext) {
       throw new ApiError(426, 'Нужен WebSocket')
     }
     return stockRoom(ctx).fetch(request)
+  }
+  const imageSku = pathname.match(/^\/api\/images\/([^/]+)$/)?.[1]
+  if (imageSku && method === 'GET') {
+    return getImage(imageSku, env)
   }
   if (pathname === '/api/stats' && method === 'GET') {
     return Response.json(await getStats(env))
