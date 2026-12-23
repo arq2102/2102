@@ -8,6 +8,7 @@ export type Product = {
   category: string
   color: string // пустая строка — не указан
   image: string // ключ картинки от Workers AI, пустая строка — рисунок по артикулу
+  preview?: string // только что нарисованная картинка, пока её может не быть в KV
   unit: Unit
   price: number
   minQty: number

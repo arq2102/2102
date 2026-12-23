@@ -81,8 +81,8 @@ export default function App() {
     setDrawing((prev) => [...prev, id])
     showMessage(id, 'Рисую картинку…')
     try {
-      const { image } = await api<{ image: string }>(`/products/${id}/image`, 'POST')
-      setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, image } : p)))
+      const drawn = await api<{ image: string; preview: string }>(`/products/${id}/image`, 'POST')
+      setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, ...drawn } : p)))
       showMessage(id, 'Картинка готова')
     } catch (e) {
       showMessage(id, e instanceof Error ? e.message : String(e), true)

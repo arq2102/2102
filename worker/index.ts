@@ -273,11 +273,12 @@ async function createImage(id: number, env: Env, ctx: ExecutionContext) {
   })
 
   const image = `${AI_PREFIX}${id}-${crypto.randomUUID()}`
-  await env.IMAGES.put(image, jpeg)
+  await env.IMAGES.put(image, Uint8Array.from(atob(jpeg), (char) => char.charCodeAt(0)))
   await env.DB.prepare('UPDATE products SET image = ? WHERE id = ?').bind(image, id).run()
 
   if (product.image) ctx.waitUntil(env.IMAGES.delete(product.image).catch(console.error))
-  return Response.json({ image }, { status: 201 })
+  // Новая запись видна в KV не сразу, поэтому саму картинку тоже отдаём странице
+  return Response.json({ image, preview: `data:image/jpeg;base64,${jpeg}` }, { status: 201 })
 }
 
 // --- Сводка ---

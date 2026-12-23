@@ -22,7 +22,7 @@ async function describe({ name, category, color }: ProductInfo, env: Env) {
   return result.response || product
 }
 
-// Возвращает готовый JPEG
+// Возвращает готовый JPEG в виде строки base64
 export async function drawProduct(product: ProductInfo, env: Env) {
   const form = new FormData()
   form.append(
@@ -42,5 +42,5 @@ export async function drawProduct(product: ProductInfo, env: Env) {
     },
   })
   if (!image) throw new Error('Workers AI не вернул картинку')
-  return Uint8Array.from(atob(image), (char) => char.charCodeAt(0))
+  return image
 }

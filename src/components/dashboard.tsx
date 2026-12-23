@@ -95,7 +95,7 @@ type ProductActions = {
 export function ProductImage({ product }: { product: Product }) {
   return (
     <img
-      src={`/api/images/${encodeURIComponent(product.image || product.sku)}`}
+      src={product.preview ?? `/api/images/${encodeURIComponent(product.image || product.sku)}`}
       alt=""
       className="size-14 shrink-0 rounded-lg"
     />
