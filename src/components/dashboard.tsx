@@ -91,12 +91,13 @@ type ProductActions = {
   onMovement: (type: MovementType, product: Product) => void
 }
 
-export function ProductImage({ sku }: { sku: string }) {
+// Картинка от Workers AI, а если её нет — рисунок по артикулу
+export function ProductImage({ product }: { product: Product }) {
   return (
     <img
-      src={`/api/images/${encodeURIComponent(sku)}`}
+      src={`/api/images/${encodeURIComponent(product.image || product.sku)}`}
       alt=""
-      className="size-14 shrink-0"
+      className="size-14 shrink-0 rounded-lg"
     />
   )
 }
@@ -118,7 +119,7 @@ export function StockBadge({ product }: { product: Product }) {
 function ProductRow({ product, onEdit, onMovement }: ProductActions & { product: Product }) {
   return (
     <div className="flex flex-wrap items-center gap-3 py-3">
-      <ProductImage sku={product.sku} />
+      <ProductImage product={product} />
       <button className="min-w-48 flex-1 text-left" title="Изменить товар" onClick={() => onEdit(product)}>
         <div className="font-medium hover:underline">{product.name}</div>
         <div className="text-xs text-muted-foreground">

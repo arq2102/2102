@@ -1,5 +1,6 @@
 // Количества в базе хранятся в сотых долях: 150 = 1,5
 import { authenticate } from './auth'
+import { drawProduct, type ProductInfo } from './draw'
 import { getStock, StockRoom } from './stock-room'
 
 export { StockRoom }
@@ -61,7 +62,7 @@ function checkWhole(unit: string, qty: number) {
 
 async function listProducts(env: Env) {
   const { results } = await env.DB.prepare(
-    `SELECT p.id, p.sku, p.name, p.category, p.unit, p.price,
+    `SELECT p.id, p.sku, p.name, p.category, p.color, p.image, p.unit, p.price,
             p.min_qty / 100.0 AS minQty,
             COALESCE(s.qty, 0) / 100.0 AS stock,
             COALESCE(s.qty, 0) < p.min_qty AS low
@@ -82,6 +83,7 @@ function productFields(body: Record<string, unknown>) {
     sku: text(body.sku, 'Артикул'),
     name: text(body.name, 'Название'),
     category: text(body.category, 'Категория'),
+    color: text(body.color, 'Цвет', false),
     minQty: toHundredths(body.minQty ?? 0, 'Минимальный остаток', true),
     price,
   }
@@ -99,9 +101,9 @@ async function createProduct(request: Request, env: Env) {
   // batch выполняет оба запроса вместе: товар не появится без остатка
   const [result] = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO products (sku, name, category, unit, min_qty, price)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-    ).bind(p.sku, p.name, p.category, body.unit, p.minQty, p.price),
+      `INSERT INTO products (sku, name, category, color, unit, min_qty, price)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(p.sku, p.name, p.category, p.color, body.unit, p.minQty, p.price),
     env.DB.prepare(
       'INSERT INTO stock (product_id, qty) SELECT id, ?2 FROM products WHERE sku = ?1',
     ).bind(p.sku, stock),
@@ -114,10 +116,10 @@ async function createProduct(request: Request, env: Env) {
 async function updateProduct(id: number, request: Request, env: Env) {
   const p = productFields(await readJson(request))
   const result = await env.DB.prepare(
-    `UPDATE products SET sku = ?, name = ?, category = ?, min_qty = ?, price = ?
+    `UPDATE products SET sku = ?, name = ?, category = ?, color = ?, min_qty = ?, price = ?
      WHERE id = ?`,
   )
-    .bind(p.sku, p.name, p.category, p.minQty, p.price, id)
+    .bind(p.sku, p.name, p.category, p.color, p.minQty, p.price, id)
     .run()
 
   if (!result.meta.changes) throw new ApiError(404, 'Товар не найден')
@@ -226,28 +228,56 @@ async function changeStock(request: Request, env: Env, ctx: ExecutionContext) {
 
 // --- Рисунки ---
 
-// Рисунки лежат в KV, ключ — артикул. Для товара без рисунка отдаём default
-async function getImage(encodedSku: string, env: Env) {
-  let sku = 'default'
+const AI_PREFIX = 'ai-'
+
+// Рисунки лежат в KV. Ключ — артикул (файлы из images/) или ai-… (от Workers AI).
+// Для товара без рисунка отдаём default
+async function getImage(encodedKey: string, env: Env) {
+  let key = 'default'
   try {
-    sku = decodeURIComponent(encodedSku)
+    key = decodeURIComponent(encodedKey)
   } catch {
     // Испорченный адрес: останется default
   }
   // Ключ в KV не длиннее 512 байт
-  const known = sku && new TextEncoder().encode(sku).length <= 512
-  const image = (known && (await env.IMAGES.get(sku))) || (await env.IMAGES.get('default'))
-  if (!image) throw new ApiError(404, 'Рисунок не найден')
+  const known = new TextEncoder().encode(key).length <= 512
+  const image = known ? await env.IMAGES.get(key, 'arrayBuffer') : null
+  const body = image ?? (await env.IMAGES.get('default', 'arrayBuffer'))
+  if (!body) throw new ApiError(404, 'Рисунок не найден')
 
-  return new Response(image, {
+  return new Response(body, {
     headers: {
-      'Content-Type': 'image/svg+xml',
-      'Cache-Control': 'private, max-age=3600',
+      'Content-Type': image && key.startsWith(AI_PREFIX) ? 'image/jpeg' : 'image/svg+xml',
+      // Коробку не запоминаем: настоящий рисунок может появиться в любой момент
+      'Cache-Control': image ? 'private, max-age=3600' : 'no-store',
       // SVG — это документ: запрещаем в нём скрипты
       'Content-Security-Policy': "default-src 'none'",
       'X-Content-Type-Options': 'nosniff',
     },
   })
+}
+
+// Рисует товар через Workers AI и сохраняет картинку в KV.
+// Ключ каждый раз новый, поэтому браузер и KV не покажут старую картинку
+async function createImage(id: number, env: Env, ctx: ExecutionContext) {
+  const product = await env.DB.prepare(
+    'SELECT name, category, color, image FROM products WHERE id = ?',
+  )
+    .bind(id)
+    .first<ProductInfo & { image: string }>()
+  if (!product) throw new ApiError(404, 'Товар не найден')
+
+  const jpeg = await drawProduct(product, env).catch((error) => {
+    console.error(error)
+    throw new ApiError(502, 'Не получилось нарисовать картинку, попробуйте позже')
+  })
+
+  const image = `${AI_PREFIX}${id}-${crypto.randomUUID()}`
+  await env.IMAGES.put(image, jpeg)
+  await env.DB.prepare('UPDATE products SET image = ? WHERE id = ?').bind(image, id).run()
+
+  if (product.image) ctx.waitUntil(env.IMAGES.delete(product.image).catch(console.error))
+  return Response.json({ image }, { status: 201 })
 }
 
 // --- Сводка ---
@@ -295,9 +325,13 @@ async function route(request: Request, env: Env, ctx: ExecutionContext) {
     }
     return stockRoom(ctx).fetch(request)
   }
-  const imageSku = pathname.match(/^\/api\/images\/([^/]+)$/)?.[1]
-  if (imageSku && method === 'GET') {
-    return getImage(imageSku, env)
+  const imageKey = pathname.match(/^\/api\/images\/([^/]+)$/)?.[1]
+  if (imageKey && method === 'GET') {
+    return getImage(imageKey, env)
+  }
+  const drawId = pathname.match(/^\/api\/products\/(\d+)\/image$/)?.[1]
+  if (drawId && method === 'POST') {
+    return createImage(Number(drawId), env, ctx)
   }
   if (pathname === '/api/stats' && method === 'GET') {
     return Response.json(await getStats(env))

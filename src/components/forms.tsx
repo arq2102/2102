@@ -63,6 +63,12 @@ function Field(props: { label: string; children: ReactNode }) {
   )
 }
 
+// Подсказки для поля «Цвет»: можно вписать и любой другой
+const COLORS = [
+  'белый', 'чёрный', 'серый', 'бежевый', 'красный', 'оранжевый',
+  'жёлтый', 'зелёный', 'синий', 'коричневый', 'прозрачный',
+]
+
 const titles: Record<MovementType, string> = {
   in: 'Приход',
   out: 'Расход',
@@ -122,13 +128,14 @@ export function ProductForm(props: {
   product: Product | null // null — новый товар
   categories: string[]
   onClose: () => void
-  onSaved: () => void
+  onSaved: (newId?: number) => void // newId — номер только что созданного товара
 }) {
   const { product } = props
   const [form, setForm] = useState({
     sku: product?.sku ?? '',
     name: product?.name ?? '',
     category: product?.category ?? '',
+    color: product?.color ?? '',
     unit: product?.unit ?? 'шт',
     stock: '0',
     minQty: String(product?.minQty ?? 0),
@@ -151,9 +158,13 @@ export function ProductForm(props: {
           minQty: toNumber(form.minQty),
           price: toNumber(form.price),
         }
-        if (product) await api(`/products/${product.id}`, 'PUT', body)
-        else await api('/products', 'POST', body)
-        props.onSaved()
+        if (product) {
+          await api(`/products/${product.id}`, 'PUT', body)
+          props.onSaved()
+        } else {
+          const { id } = await api<{ id: number }>('/products', 'POST', body)
+          props.onSaved(id)
+        }
       }}
     >
       <Field label="Название">
@@ -167,6 +178,14 @@ export function ProductForm(props: {
         <datalist id="categories">
           {props.categories.map((category) => (
             <option key={category} value={category} />
+          ))}
+        </datalist>
+      </Field>
+      <Field label="Цвет">
+        <Input list="colors" placeholder="Необязательно" {...field('color')} />
+        <datalist id="colors">
+          {COLORS.map((color) => (
+            <option key={color} value={color} />
           ))}
         </datalist>
       </Field>

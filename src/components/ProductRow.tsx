@@ -10,23 +10,27 @@ type ProductRowProps = {
   product: Product // с текущим остатком из App
   message?: RowMessage
   saving: boolean // пока сервер отвечает, кнопки выключены
+  drawing: boolean // пока Workers AI рисует картинку
   onChange: (delta: number) => void
+  onDraw: () => void
 }
 
 // Остаток и подпись приходят из App; строка только показывает их и сообщает о нажатии.
 // Картинка и бейдж — отдельные функции из dashboard.tsx, на остаток они не влияют
-export function ProductRow({ product, message, saving, onChange }: ProductRowProps) {
+export function ProductRow(props: ProductRowProps) {
+  const { product, message, saving, drawing, onChange, onDraw } = props
   const [amount, setAmount] = useState('1')
   const qty = toNumber(amount)
   const disabled = saving || !(qty > 0)
 
   return (
     <div className="flex flex-wrap items-center gap-3 py-3">
-      <ProductImage sku={product.sku} />
+      <ProductImage product={product} />
       <div className="min-w-48 flex-1">
         <div className="font-medium">{product.name}</div>
         <div className="text-xs text-muted-foreground">
           {product.sku} · {product.category}
+          {product.color && ` · ${product.color}`}
         </div>
         {message && (
           <div className={`text-xs ${message.isError ? 'text-destructive' : 'text-blue-600'}`}>
@@ -65,6 +69,16 @@ export function ProductRow({ product, message, saving, onChange }: ProductRowPro
           onClick={() => onChange(qty)}
         >
           +
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          title="Нарисовать картинку с помощью ИИ"
+          aria-label="Нарисовать картинку"
+          disabled={drawing}
+          onClick={onDraw}
+        >
+          ✨
         </Button>
       </div>
     </div>
