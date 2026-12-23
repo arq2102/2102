@@ -5,17 +5,19 @@ import { api } from '@/lib/api'
 type Stocks = Record<number, number>
 
 const REFRESH_MS = 5000
+const RECONNECT_MS = 5000
 
-// Общие остатки: хранит их, меняет и сам обновляет раз в 5 секунд
+// Общие остатки: хранит их и меняет. Чужие изменения сразу приходят по WebSocket,
+// а запрос раз в 5 секунд страхует на случай обрыва связи
 export function useStock() {
   const [stocks, setStocks] = useState<Stocks>({})
-  // Сколько раз остатки менялись с этой страницы
+  // Сколько раз остатки менялись: нажатием здесь или сообщением по WebSocket
   const changes = useRef(0)
 
   const refreshStock = useCallback(async () => {
     const before = changes.current
     const next = await api<Stocks>('/stock')
-    // Пока ждали ответ, нажали + или −: этот ответ уже устарел
+    // Пока ждали ответ, пришли более новые числа: этот ответ уже устарел
     if (before === changes.current) setStocks(next)
   }, [])
 
@@ -35,6 +37,31 @@ export function useStock() {
     // Очистка: React вызывает её, когда компонент уходит с экрана
     return () => clearInterval(timer)
   }, [refreshStock])
+
+  useEffect(() => {
+    let socket: WebSocket
+    let retry: ReturnType<typeof setTimeout>
+
+    function connect() {
+      socket = new WebSocket(`${location.origin.replace('http', 'ws')}/api/stock/ws`)
+      socket.onmessage = (event) => {
+        changes.current += 1
+        setStocks(JSON.parse(event.data))
+      }
+      // Связь оборвалась — подключаемся снова
+      socket.onclose = () => {
+        retry = setTimeout(connect, RECONNECT_MS)
+      }
+    }
+    connect()
+
+    // Очистка: закрываем соединение и больше не переподключаемся
+    return () => {
+      clearTimeout(retry)
+      socket.onclose = null
+      socket.close()
+    }
+  }, [])
 
   return { stocks, refreshStock, changeStock }
 }

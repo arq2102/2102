@@ -1,4 +1,4 @@
-import { bindings, defineConfig } from "cf/config";
+import { bindings, defineConfig, exports } from "cf/config";
 
 export default defineConfig({
 	worker: {
@@ -9,6 +9,9 @@ export default defineConfig({
 			DB: bindings.d1({ name: "sklad-db", id: "a6db591f-6af3-424e-aed6-4e5d765c365f" }),
 			ASSETS: bindings.assets(),
 			APP_PASSWORD: bindings.secret(),
+		},
+		exports: {
+			StockRoom: exports.durableObject({ storage: "sqlite" }),
 		},
 		observability: {
 			enabled: true,

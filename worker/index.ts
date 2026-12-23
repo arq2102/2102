@@ -1,5 +1,9 @@
 // Количества в базе хранятся в сотых долях: 150 = 1,5
 import { authenticate } from './auth'
+import { getStock, StockRoom } from './stock-room'
+
+export { StockRoom }
+
 const SCALE = 100
 const MAX_QTY = 1_000_000
 
@@ -183,19 +187,12 @@ async function listMovements(productId: string | null, env: Env) {
 
 // --- Общие остатки ---
 
-// { "id товара": остаток }. У товара без строки в stock остаток 0
-async function getStock(env: Env) {
-  const { results } = await env.DB.prepare(
-    `SELECT p.id, COALESCE(s.qty, 0) / 100.0 AS qty
-     FROM products p
-     LEFT JOIN stock s ON s.product_id = p.id`,
-  ).all<{ id: number; qty: number }>()
-
-  return Object.fromEntries(results.map((row) => [row.id, row.qty]))
-}
+// Комната одна на весь склад, поэтому имя всегда одно и то же
+const stockRoom = (ctx: ExecutionContext) =>
+  (ctx.exports.StockRoom as unknown as DurableObjectNamespace<StockRoom>).getByName('main')
 
 // delta: любое число, плюс — добавить, минус — списать
-async function changeStock(request: Request, env: Env) {
+async function changeStock(request: Request, env: Env, ctx: ExecutionContext) {
   const { id, delta } = await readJson(request)
   if (!Number.isInteger(id)) throw new ApiError(400, 'id: нужен номер товара')
   if (typeof delta !== 'number') throw new ApiError(400, 'delta: нужно число')
@@ -221,6 +218,9 @@ async function changeStock(request: Request, env: Env) {
     .run()
 
   if (!result.meta.changes) throw new ApiError(409, 'Недостаточно товара на складе')
+
+  // Рассылка идёт в фоне: если она не удалась, остаток всё равно сохранён
+  ctx.waitUntil(stockRoom(ctx).notify().catch(console.error))
   return Response.json(await getStock(env))
 }
 
@@ -237,7 +237,7 @@ async function getStats(env: Env) {
 
 // --- Маршруты ---
 
-async function route(request: Request, env: Env) {
+async function route(request: Request, env: Env, ctx: ExecutionContext) {
   const { pathname, searchParams } = new URL(request.url)
   const method = request.method
   const productId = pathname.match(/^\/api\/products\/(\d+)$/)?.[1]
@@ -261,7 +261,13 @@ async function route(request: Request, env: Env) {
     return Response.json(await getStock(env))
   }
   if (pathname === '/api/stock' && method === 'POST') {
-    return changeStock(request, env)
+    return changeStock(request, env, ctx)
+  }
+  if (pathname === '/api/stock/ws' && method === 'GET') {
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
+      throw new ApiError(426, 'Нужен WebSocket')
+    }
+    return stockRoom(ctx).fetch(request)
   }
   if (pathname === '/api/stats' && method === 'GET') {
     return Response.json(await getStats(env))
@@ -270,7 +276,7 @@ async function route(request: Request, env: Env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const user = await authenticate(request, env)
     
         if (user instanceof Response) return user
@@ -285,7 +291,7 @@ export default {
     verified.headers.set('x-user', encodeURIComponent(user))
 
     try {
-      return await route(verified, env)
+      return await route(verified, env, ctx)
     } catch (error) {
       if (error instanceof ApiError) {
         return Response.json({ error: error.message }, { status: error.status })
