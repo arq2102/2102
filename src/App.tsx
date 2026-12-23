@@ -19,10 +19,14 @@ const STORAGE_KEY = 'stocks'
 // Ключ для выбранной категории
 const CATEGORY_KEY = 'category'
 
-// Сохранённые остатки: { id товара: остаток }. Пусто или испорчено — пустой объект
+// Сохранённые остатки: { id товара: остаток }.
+// Испорченные записи пропускаем: для этих товаров возьмётся остаток из базы
 function readStocks(): Record<number, number> {
   try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
+    const data: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
+    return Object.fromEntries(
+      Object.entries(data ?? {}).filter(([, stock]) => Number.isFinite(stock) && stock >= 0),
+    )
   } catch {
     return {}
   }
@@ -107,10 +111,12 @@ export default function App() {
   }
 
   const categories = [...new Set(products.map((p) => p.category))]
+  // Сохранённой категории может уже не быть — тогда показываем все товары
+  const activeCategory = categories.includes(category) ? category : ''
   const query = search.trim().toLowerCase()
   const visible = liveProducts.filter(
     (p) =>
-      (!category || p.category === category) &&
+      (!activeCategory || p.category === activeCategory) &&
       (!onlyLow || p.low) &&
       `${p.name} ${p.sku}`.toLowerCase().includes(query),
   )
@@ -144,7 +150,7 @@ export default function App() {
           <Filters
             categories={categories}
             search={search}
-            category={category}
+            category={activeCategory}
             onlyLow={onlyLow}
             onSearchChange={setSearch}
             onCategoryChange={setCategory}
