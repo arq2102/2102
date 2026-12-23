@@ -16,6 +16,8 @@ type Dialog =
 
 // Ключ, под которым остатки лежат в localStorage
 const STORAGE_KEY = 'stocks'
+// Ключ для выбранной категории
+const CATEGORY_KEY = 'category'
 
 // Сохранённые остатки: { id товара: остаток }. Пусто или испорчено — пустой объект
 function readStocks(): Record<number, number> {
@@ -32,7 +34,8 @@ export default function App() {
   const [rows, setRows] = useState<Record<number, RowState>>({})
   const [tab, setTab] = useState<'stock' | 'history'>('stock')
   const [search, setSearch] = useState('')
-  const [category, setCategory] = useState('')
+  // При старте берём сохранённую категорию, а если её нет — «Все категории»
+  const [category, setCategory] = useState(() => localStorage.getItem(CATEGORY_KEY) ?? '')
   const [onlyLow, setOnlyLow] = useState(false)
   const [dialog, setDialog] = useState<Dialog>(null)
   const [loading, setLoading] = useState(true)
@@ -73,6 +76,11 @@ export default function App() {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(stocks))
     console.log('сохраняю остатки')
   }, [rows])
+
+  // Сохраняем выбранную категорию, когда она меняется
+  useEffect(() => {
+    localStorage.setItem(CATEGORY_KEY, category)
+  }, [category])
 
   // Товары с текущим остатком из rows: от него зависят «Заканчивается» и фильтр
   const liveProducts = products.map((p) => {
