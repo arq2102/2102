@@ -36,4 +36,7 @@ export async function api<T>(path: string, method = 'GET', body?: unknown) {
   return data as T
 }
 
+// Принимает и «1,5», и «1.5»
+export const toNumber = (value: string) => Number(value.trim().replace(',', '.') || NaN)
+
 export const formatNumber = (value: number) => value.toLocaleString('ru-RU')

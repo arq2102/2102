@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { api, formatNumber, type MovementType, type Product } from '@/lib/api'
+import { api, formatNumber, toNumber, type MovementType, type Product } from '@/lib/api'
 
 // Окно с формой: сохраняет, показывает ошибку сервера и закрывается
 function FormDialog(props: {
@@ -62,9 +62,6 @@ function Field(props: { label: string; children: ReactNode }) {
     </label>
   )
 }
-
-// Принимает и «1,5», и «1.5»
-const toNumber = (value: string) => Number(value.trim().replace(',', '.') || NaN)
 
 const titles: Record<MovementType, string> = {
   in: 'Приход',
@@ -133,6 +130,7 @@ export function ProductForm(props: {
     name: product?.name ?? '',
     category: product?.category ?? '',
     unit: product?.unit ?? 'шт',
+    stock: '0',
     minQty: String(product?.minQty ?? 0),
     price: String(product?.price ?? 0),
   })
@@ -149,6 +147,7 @@ export function ProductForm(props: {
       onSubmit={async () => {
         const body = {
           ...form,
+          stock: toNumber(form.stock),
           minQty: toNumber(form.minQty),
           price: toNumber(form.price),
         }
@@ -181,6 +180,11 @@ export function ProductForm(props: {
           <option value="м">м</option>
         </select>
       </Field>
+      {!product && (
+        <Field label="Начальный остаток">
+          <Input required inputMode="decimal" {...field('stock')} />
+        </Field>
+      )}
       <Field label="Минимальный остаток">
         <Input required inputMode="decimal" {...field('minQty')} />
       </Field>

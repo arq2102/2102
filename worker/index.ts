@@ -47,17 +47,22 @@ function toHundredths(value: unknown, field: string, allowZero = false) {
   return result
 }
 
+function checkWhole(unit: string, qty: number) {
+  if (unit === 'шт' && qty % SCALE !== 0) {
+    throw new ApiError(400, 'Штучный товар: нужно целое количество')
+  }
+}
+
 // --- Товары ---
 
 async function listProducts(env: Env) {
   const { results } = await env.DB.prepare(
     `SELECT p.id, p.sku, p.name, p.category, p.unit, p.price,
             p.min_qty / 100.0 AS minQty,
-            COALESCE(SUM(m.qty), 0) / 100.0 AS stock,
-            COALESCE(SUM(m.qty), 0) < p.min_qty AS low
+            COALESCE(s.qty, 0) / 100.0 AS stock,
+            COALESCE(s.qty, 0) < p.min_qty AS low
      FROM products p
-     LEFT JOIN movements m ON m.product_id = p.id
-     GROUP BY p.id
+     LEFT JOIN stock s ON s.product_id = p.id
      ORDER BY p.category, p.name`,
   ).all<{ stock: number; price: number; low: number }>()
 
@@ -84,12 +89,19 @@ async function createProduct(request: Request, env: Env) {
   if (body.unit !== 'м' && body.unit !== 'шт') {
     throw new ApiError(400, 'Единица: «м» или «шт»')
   }
-  const result = await env.DB.prepare(
-    `INSERT INTO products (sku, name, category, unit, min_qty, price)
-     VALUES (?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(p.sku, p.name, p.category, body.unit, p.minQty, p.price)
-    .run()
+  const stock = toHundredths(body.stock ?? 0, 'Начальный остаток', true)
+  checkWhole(body.unit, stock)
+
+  // batch выполняет оба запроса вместе: товар не появится без остатка
+  const [result] = await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO products (sku, name, category, unit, min_qty, price)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).bind(p.sku, p.name, p.category, body.unit, p.minQty, p.price),
+    env.DB.prepare(
+      'INSERT INTO stock (product_id, qty) SELECT id, ?2 FROM products WHERE sku = ?1',
+    ).bind(p.sku, stock),
+  ])
 
   return Response.json({ id: result.meta.last_row_id }, { status: 201 })
 }
@@ -125,9 +137,7 @@ async function addMovement(request: Request, env: Env) {
     .bind(productId)
     .first<{ unit: string }>()
   if (!product) throw new ApiError(404, 'Товар не найден')
-  if (product.unit === 'шт' && qty % SCALE !== 0) {
-    throw new ApiError(400, 'Штучный товар: нужно целое количество')
-  }
+  checkWhole(product.unit, qty)
 
   const stock = '(SELECT COALESCE(SUM(qty), 0) FROM movements WHERE product_id = ?1)'
   const sql = {
@@ -171,6 +181,49 @@ async function listMovements(productId: string | null, env: Env) {
   return results
 }
 
+// --- Общие остатки ---
+
+// { "id товара": остаток }. У товара без строки в stock остаток 0
+async function getStock(env: Env) {
+  const { results } = await env.DB.prepare(
+    `SELECT p.id, COALESCE(s.qty, 0) / 100.0 AS qty
+     FROM products p
+     LEFT JOIN stock s ON s.product_id = p.id`,
+  ).all<{ id: number; qty: number }>()
+
+  return Object.fromEntries(results.map((row) => [row.id, row.qty]))
+}
+
+// delta: любое число, плюс — добавить, минус — списать
+async function changeStock(request: Request, env: Env) {
+  const { id, delta } = await readJson(request)
+  if (!Number.isInteger(id)) throw new ApiError(400, 'id: нужен номер товара')
+  if (typeof delta !== 'number') throw new ApiError(400, 'delta: нужно число')
+  const change = Math.sign(delta) * toHundredths(Math.abs(delta), 'Количество')
+
+  const product = await env.DB.prepare('SELECT unit FROM products WHERE id = ?')
+    .bind(id)
+    .first<{ unit: string }>()
+  if (!product) throw new ApiError(404, 'Товар не найден')
+  checkWhole(product.unit, change)
+
+  // Проверяет и считает сама база одним запросом: одновременные нажатия
+  // с разных устройств не теряются и не уводят остаток в минус
+  const result = await env.DB.prepare(
+    `INSERT INTO stock (product_id, qty)
+     SELECT p.id, MAX(0, ?2)
+     FROM products p
+     LEFT JOIN stock s ON s.product_id = p.id
+     WHERE p.id = ?1 AND COALESCE(s.qty, 0) + ?2 >= 0
+     ON CONFLICT (product_id) DO UPDATE SET qty = stock.qty + ?2`,
+  )
+    .bind(id, change)
+    .run()
+
+  if (!result.meta.changes) throw new ApiError(409, 'Недостаточно товара на складе')
+  return Response.json(await getStock(env))
+}
+
 // --- Сводка ---
 
 async function getStats(env: Env) {
@@ -203,6 +256,12 @@ async function route(request: Request, env: Env) {
   }
   if (pathname === '/api/movements' && method === 'POST') {
     return addMovement(request, env)
+  }
+  if (pathname === '/api/stock' && method === 'GET') {
+    return Response.json(await getStock(env))
+  }
+  if (pathname === '/api/stock' && method === 'POST') {
+    return changeStock(request, env)
   }
   if (pathname === '/api/stats' && method === 'GET') {
     return Response.json(await getStats(env))

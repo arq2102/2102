@@ -1,16 +1,25 @@
+import { useState } from 'react'
 import { ProductImage, StockBadge } from '@/components/dashboard'
 import { Button } from '@/components/ui/button'
-import { formatNumber, type Product } from '@/lib/api'
+import { Input } from '@/components/ui/input'
+import { formatNumber, toNumber, type Product } from '@/lib/api'
+
+export type RowMessage = { text: string; isError: boolean }
 
 type ProductRowProps = {
   product: Product // с текущим остатком из App
-  message: string
+  message?: RowMessage
+  saving: boolean // пока сервер отвечает, кнопки выключены
   onChange: (delta: number) => void
 }
 
 // Остаток и подпись приходят из App; строка только показывает их и сообщает о нажатии.
 // Картинка и бейдж — отдельные функции из dashboard.tsx, на остаток они не влияют
-export function ProductRow({ product, message, onChange }: ProductRowProps) {
+export function ProductRow({ product, message, saving, onChange }: ProductRowProps) {
+  const [amount, setAmount] = useState('1')
+  const qty = toNumber(amount)
+  const disabled = saving || !(qty > 0)
+
   return (
     <div className="flex flex-wrap items-center gap-3 py-3">
       <ProductImage sku={product.sku} />
@@ -19,7 +28,11 @@ export function ProductRow({ product, message, onChange }: ProductRowProps) {
         <div className="text-xs text-muted-foreground">
           {product.sku} · {product.category}
         </div>
-        {message && <div className="text-xs text-blue-600">{message}</div>}
+        {message && (
+          <div className={`text-xs ${message.isError ? 'text-destructive' : 'text-blue-600'}`}>
+            {message.text}
+          </div>
+        )}
       </div>
       <div className="flex items-center gap-2">
         <StockBadge product={product} />
@@ -32,16 +45,26 @@ export function ProductRow({ product, message, onChange }: ProductRowProps) {
           size="sm"
           variant="outline"
           aria-label="Уменьшить остаток"
-          disabled={product.stock === 0}
-          onClick={() => onChange(-1)}
+          disabled={disabled || product.stock === 0}
+          onClick={() => onChange(-qty)}
         >
-          −1
+          −
         </Button>
-        <Button size="sm" variant="outline" aria-label="Увеличить остаток на 1" onClick={() => onChange(1)}>
-          +1
-        </Button>
-        <Button size="sm" variant="outline" aria-label="Увеличить остаток на 2" onClick={() => onChange(2)}>
-          +2
+        <Input
+          className="h-7 w-16 text-center"
+          inputMode="decimal"
+          aria-label="Количество"
+          value={amount}
+          onChange={(e) => setAmount(e.target.value)}
+        />
+        <Button
+          size="sm"
+          variant="outline"
+          aria-label="Увеличить остаток"
+          disabled={disabled}
+          onClick={() => onChange(qty)}
+        >
+          +
         </Button>
       </div>
     </div>

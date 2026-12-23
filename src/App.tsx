@@ -1,41 +1,29 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Filters, Header, HistoryList, StatsCards } from '@/components/dashboard'
 import { MovementForm, ProductForm } from '@/components/forms'
-import { ProductRow } from '@/components/ProductRow'
+import { ProductRow, type RowMessage } from '@/components/ProductRow'
 import { Button } from '@/components/ui/button'
 import { api, formatNumber, type Movement, type MovementType, type Product } from '@/lib/api'
 
-// Остаток и подпись строки хранятся здесь, а не в ProductRow:
-// строка исчезает при фильтре и поиске, и её состояние пропадало бы вместе с ней
-type RowState = { stock: number; message: string }
+// Остатки в том виде, в каком их отдаёт /api/stock: { id товара: остаток }
+type Stocks = Record<number, number>
 
 type Dialog =
   | { kind: 'movement'; type: MovementType; product: Product }
   | { kind: 'product'; product: Product | null }
   | null
 
-// Ключ, под которым остатки лежат в localStorage
-const STORAGE_KEY = 'stocks'
-// Ключ для выбранной категории
+// Ключ, под которым выбранная категория лежит в localStorage
 const CATEGORY_KEY = 'category'
-
-// Сохранённые остатки: { id товара: остаток }.
-// Испорченные записи пропускаем: для этих товаров возьмётся остаток из базы
-function readStocks(): Record<number, number> {
-  try {
-    const data: unknown = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
-    return Object.fromEntries(
-      Object.entries(data ?? {}).filter(([, stock]) => Number.isFinite(stock) && stock >= 0),
-    )
-  } catch {
-    return {}
-  }
-}
 
 export default function App() {
   const [products, setProducts] = useState<Product[]>([])
   const [movements, setMovements] = useState<Movement[]>([])
-  const [rows, setRows] = useState<Record<number, RowState>>({})
+  // Остатки и подписи хранятся здесь, а не в ProductRow:
+  // строка исчезает при фильтре и поиске, и её состояние пропадало бы вместе с ней
+  const [stocks, setStocks] = useState<Stocks>({})
+  const [messages, setMessages] = useState<Record<number, RowMessage>>({})
+  const [saving, setSaving] = useState(false)
   const [tab, setTab] = useState<'stock' | 'history'>('stock')
   const [search, setSearch] = useState('')
   // При старте берём сохранённую категорию, а если её нет — «Все категории»
@@ -47,18 +35,13 @@ export default function App() {
 
   const load = useCallback(async () => {
     try {
-      const [nextProducts, nextMovements] = await Promise.all([
+      const [nextProducts, nextStocks, nextMovements] = await Promise.all([
         api<Product[]>('/products'),
+        api<Stocks>('/stock'),
         api<Movement[]>('/movements'),
       ])
       setProducts(nextProducts)
-      // Остаток берём из localStorage, а если там пусто — начальный (p.stock из базы)
-      const saved = readStocks()
-      setRows(
-        Object.fromEntries(
-          nextProducts.map((p) => [p.id, { stock: saved[p.id] ?? p.stock, message: '' }]),
-        ),
-      )
+      setStocks(nextStocks)
       setMovements(nextMovements)
       setError('')
     } catch (e) {
@@ -72,23 +55,14 @@ export default function App() {
     void load()
   }, [load])
 
-  // Сохраняем остатки, когда они меняются
-  useEffect(() => {
-    // Пока товары не загружены, rows пуст: не затираем сохранённое
-    if (Object.keys(rows).length === 0) return
-    const stocks = Object.fromEntries(Object.entries(rows).map(([id, row]) => [id, row.stock]))
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(stocks))
-    console.log('сохраняю остатки')
-  }, [rows])
-
   // Сохраняем выбранную категорию, когда она меняется
   useEffect(() => {
     localStorage.setItem(CATEGORY_KEY, category)
   }, [category])
 
-  // Товары с текущим остатком из rows: от него зависят «Заканчивается» и фильтр
+  // Товары с текущим остатком из stocks: от него зависят «Заканчивается» и фильтр
   const liveProducts = products.map((p) => {
-    const stock = rows[p.id]?.stock ?? p.stock
+    const stock = stocks[p.id] ?? p.stock
     return { ...p, stock, low: stock < p.minQty }
   })
 
@@ -100,14 +74,20 @@ export default function App() {
     document.title = `Всего товаров: ${formatNumber(quantity)}`
   }, [quantity])
 
-  function changeStock(product: Product, delta: number) {
-    const current = rows[product.id]?.stock ?? product.stock
-    // Остаток не может быть меньше нуля
-    const next = Math.max(0, current + delta)
-    const changed = formatNumber(Math.abs(next - current))
-    const message = delta > 0 ? `Добавили ${changed}` : `Списали ${changed}`
-    setRows((prev) => ({ ...prev, [product.id]: { stock: next, message } }))
-    console.log(product.name, next)
+  // Остаток меняет база, а страница показывает то, что она вернула
+  async function changeStock(product: Product, delta: number) {
+    const show = (text: string, isError = false) =>
+      setMessages((prev) => ({ ...prev, [product.id]: { text, isError } }))
+
+    setSaving(true)
+    try {
+      setStocks(await api<Stocks>('/stock', 'POST', { id: product.id, delta }))
+      show(`${delta > 0 ? 'Добавили' : 'Списали'} ${formatNumber(Math.abs(delta))}`)
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e), true)
+    } finally {
+      setSaving(false)
+    }
   }
 
   const categories = [...new Set(products.map((p) => p.category))]
@@ -161,8 +141,9 @@ export default function App() {
               <ProductRow
                 key={product.id}
                 product={product}
-                message={rows[product.id]?.message ?? ''}
-                onChange={(delta) => changeStock(product, delta)}
+                message={messages[product.id]}
+                saving={saving}
+                onChange={(delta) => void changeStock(product, delta)}
               />
             ))}
           </div>
