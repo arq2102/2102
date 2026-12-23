@@ -3,10 +3,8 @@ import { Filters, Header, HistoryList, StatsCards } from '@/components/dashboard
 import { MovementForm, ProductForm } from '@/components/forms'
 import { ProductRow, type RowMessage } from '@/components/ProductRow'
 import { Button } from '@/components/ui/button'
+import { useStock } from '@/hooks/useStock'
 import { api, formatNumber, type Movement, type MovementType, type Product } from '@/lib/api'
-
-// Остатки в том виде, в каком их отдаёт /api/stock: { id товара: остаток }
-type Stocks = Record<number, number>
 
 type Dialog =
   | { kind: 'movement'; type: MovementType; product: Product }
@@ -21,7 +19,7 @@ export default function App() {
   const [movements, setMovements] = useState<Movement[]>([])
   // Остатки и подписи хранятся здесь, а не в ProductRow:
   // строка исчезает при фильтре и поиске, и её состояние пропадало бы вместе с ней
-  const [stocks, setStocks] = useState<Stocks>({})
+  const { stocks, refreshStock, changeStock } = useStock()
   const [messages, setMessages] = useState<Record<number, RowMessage>>({})
   const [saving, setSaving] = useState(false)
   const [tab, setTab] = useState<'stock' | 'history'>('stock')
@@ -35,13 +33,12 @@ export default function App() {
 
   const load = useCallback(async () => {
     try {
-      const [nextProducts, nextStocks, nextMovements] = await Promise.all([
+      const [nextProducts, nextMovements] = await Promise.all([
         api<Product[]>('/products'),
-        api<Stocks>('/stock'),
         api<Movement[]>('/movements'),
+        refreshStock(),
       ])
       setProducts(nextProducts)
-      setStocks(nextStocks)
       setMovements(nextMovements)
       setError('')
     } catch (e) {
@@ -49,7 +46,7 @@ export default function App() {
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [refreshStock])
 
   useEffect(() => {
     void load()
@@ -75,13 +72,13 @@ export default function App() {
   }, [quantity])
 
   // Остаток меняет база, а страница показывает то, что она вернула
-  async function changeStock(product: Product, delta: number) {
+  async function saveChange(product: Product, delta: number) {
     const show = (text: string, isError = false) =>
       setMessages((prev) => ({ ...prev, [product.id]: { text, isError } }))
 
     setSaving(true)
     try {
-      setStocks(await api<Stocks>('/stock', 'POST', { id: product.id, delta }))
+      await changeStock(product.id, delta)
       show(`${delta > 0 ? 'Добавили' : 'Списали'} ${formatNumber(Math.abs(delta))}`)
     } catch (e) {
       show(e instanceof Error ? e.message : String(e), true)
@@ -143,7 +140,7 @@ export default function App() {
                 product={product}
                 message={messages[product.id]}
                 saving={saving}
-                onChange={(delta) => void changeStock(product, delta)}
+                onChange={(delta) => void saveChange(product, delta)}
               />
             ))}
           </div>
