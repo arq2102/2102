@@ -18,6 +18,14 @@ class ApiError extends Error {
   }
 }
 
+// 4006 — кончился бесплатный дневной лимит Workers AI. Он общий для картинок и помощника
+// и обновляется в 00:00 UTC, то есть в 5:00 по времени Казахстана
+function checkAiLimit(error: unknown) {
+  if (/\b4006\b|daily free allocation/.test(String(error))) {
+    throw new ApiError(429, 'Дневной лимит ИИ закончился. Он обновится в 5:00 утра')
+  }
+}
+
 // --- Проверка входных данных ---
 
 async function readJson(request: Request) {
@@ -372,6 +380,7 @@ async function preparePicture(action: string, request: Request, env: Env) {
   }
   const { jpeg, ...check } = await drawing.catch((error) => {
     console.error(`Workers AI (${action}): ${error}`)
+    checkAiLimit(error)
     // Фильтр модели: чаще всего срабатывает на логотипы известных марок
     if (String(error).includes('flagged')) {
       throw new ApiError(
@@ -429,6 +438,7 @@ async function answerQuestion(request: Request, env: Env, ctx: ExecutionContext)
   }
   const reply = await askAssistant(question, env).catch((error) => {
     console.error(`Workers AI (assistant): ${error}`)
+    checkAiLimit(error)
     throw new ApiError(502, 'Помощник не смог ответить, попробуйте ещё раз')
   })
   return Response.json(reply)
