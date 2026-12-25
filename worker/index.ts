@@ -1,7 +1,7 @@
 // Количества в базе хранятся в сотых долях: 150 = 1,5
 import { askAssistant } from './assistant'
 import { authenticate } from './auth'
-import { drawProduct, improvePhoto } from './draw'
+import { drawProduct, improvePhoto, type Drawing } from './draw'
 import { getStock, StockRoom } from './stock-room'
 
 export { StockRoom }
@@ -356,7 +356,7 @@ async function orDeletePicture<T>(key: string, env: Env, saving: Promise<T>) {
 // Готовит картинку для просмотра в редакторе. В KV она попадёт, когда товар сохранят
 async function preparePicture(action: string, request: Request, env: Env) {
   const body = await readJson(request)
-  let drawing: Promise<string>
+  let drawing: Promise<Drawing>
   if (action === 'improve') {
     drawing = improvePhoto(parsePicture(body.photo), env)
   } else {
@@ -370,7 +370,7 @@ async function preparePicture(action: string, request: Request, env: Env) {
       env,
     )
   }
-  const jpeg = await drawing.catch((error) => {
+  const { jpeg, ...check } = await drawing.catch((error) => {
     console.error(`Workers AI (${action}): ${error}`)
     // Фильтр модели: чаще всего срабатывает на логотипы известных марок
     if (String(error).includes('flagged')) {
@@ -384,7 +384,7 @@ async function preparePicture(action: string, request: Request, env: Env) {
     }
     throw new ApiError(502, 'ИИ не смог подготовить картинку, попробуйте позже')
   })
-  return Response.json({ picture: JPEG_URL + jpeg })
+  return Response.json({ picture: JPEG_URL + jpeg, check })
 }
 
 // Рисунки лежат в KV. Ключ — артикул (файлы из images/) или pic-… (из редактора).

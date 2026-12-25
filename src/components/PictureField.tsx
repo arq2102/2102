@@ -5,6 +5,9 @@ import { api, type Product } from '@/lib/api'
 
 type Source = { photo: string; square: string }
 type Kind = 'own' | 'improved' | 'drawn'
+// Что сказала модель, которая посмотрела на картинку. score null — проверка не удалась
+type Check = { score: number | null; good: boolean; comment: string; attempts: number }
+type Prepared = { picture: string; check: Check }
 
 // Рисует фото на canvas и возвращает JPEG в виде data:-строки
 function toJpeg(photo: ImageBitmap, width: number, height: number, scale: number) {
@@ -47,13 +50,16 @@ export function PictureField(props: {
   const fileInput = useRef<HTMLInputElement>(null)
   const [source, setSource] = useState<Source | null>(null)
   const [kind, setKind] = useState<Kind | null>(null)
+  const [check, setCheck] = useState<Check | null>(null)
   const [error, setError] = useState('')
 
-  async function run(nextKind: Kind, getPicture: () => Promise<string>) {
+  async function run(nextKind: Kind, getPicture: () => Promise<{ picture: string; check?: Check }>) {
     onBusyChange(true)
     setError('')
     try {
-      onChange(await getPicture())
+      const next = await getPicture()
+      onChange(next.picture)
+      setCheck(next.check ?? null)
       setKind(nextKind)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -66,30 +72,25 @@ export function PictureField(props: {
     run('own', async () => {
       const next = await readPhoto(file)
       setSource(next)
-      return next.photo
+      return { picture: next.photo }
     })
 
   const improve = (photo: string) =>
-    run('improved', async () => {
-      const { picture } = await api<{ picture: string }>('/images/improve', 'POST', { photo })
-      return picture
-    })
+    run('improved', () => api<Prepared>('/images/improve', 'POST', { photo }))
 
   function draw() {
     if (!info.name.trim()) {
       setError('Сначала введите название товара')
       return
     }
-    void run('drawn', async () => {
-      const { picture } = await api<{ picture: string }>('/images/draw', 'POST', info)
-      return picture
-    })
+    void run('drawn', () => api<Prepared>('/images/draw', 'POST', info))
   }
 
   function reset() {
     onChange(null)
     setSource(null)
     setKind(null)
+    setCheck(null)
     setError('')
   }
 
@@ -107,7 +108,7 @@ export function PictureField(props: {
           </div>
         )}
         <p className="text-xs text-muted-foreground" role="status">
-          {busy ? 'Готовлю картинку…' : value ? 'Ещё не сохранена' : ''}
+          {busy ? 'Готовлю и проверяю, до минуты…' : value ? 'Ещё не сохранена' : ''}
         </p>
       </div>
 
@@ -128,7 +129,7 @@ export function PictureField(props: {
           {source ? 'Загрузить другое фото' : 'Загрузить своё фото'}
         </Button>
         {source && kind !== 'own' && (
-          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void run('own', async () => source.photo)}>
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void run('own', async () => ({ picture: source.photo }))}>
             Оставить моё фото как есть
           </Button>
         )}
@@ -145,8 +146,21 @@ export function PictureField(props: {
             {product ? 'Вернуть прежнюю' : 'Убрать картинку'}
           </Button>
         )}
+        {check && !busy && <CheckResult check={check} />}
         {error && <p className="text-xs text-destructive">{error}</p>}
       </div>
     </div>
+  )
+}
+
+function CheckResult({ check }: { check: Check }) {
+  if (check.score === null) {
+    return <p className="text-xs text-muted-foreground">ИИ не смог проверить картинку, посмотрите сами</p>
+  }
+  return (
+    <p className={`text-xs wrap-break-word ${check.good ? 'text-green-700' : 'text-destructive'}`}>
+      Проверка ИИ: {check.score} из 10. {check.comment}
+      {!check.good && ' Лучше создать ещё раз или загрузить своё фото.'}
+    </p>
   )
 }
