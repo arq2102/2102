@@ -5,6 +5,7 @@ export type Product = {
   id: number
   sku: string
   name: string
+  description: string // пустая строка — описания нет
   category: string
   color: string // пустая строка — не указан
   image: string // ключ картинки от Workers AI, пустая строка — рисунок по артикулу

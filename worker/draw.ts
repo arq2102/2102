@@ -4,12 +4,20 @@
 const DESCRIBE_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
 const DRAW_MODEL = '@cf/black-forest-labs/flux-2-klein-4b'
 
-const SYSTEM = `You write prompts for an image generator. The user gives a product from an electrical supplies warehouse: name, category and colour, usually in Russian. Answer with one English sentence, at most 40 words, describing only how this physical product looks: what it is, shape, colour, visible parts. Products follow European standards. "Автомат" is a DIN-rail miniature circuit breaker. No brands, no text, no background, no explanations.`
+const SYSTEM = `You write prompts for an image generator. The user gives a product from an electrical supplies warehouse: name, category, colour and description, usually in Russian. Answer with one English sentence, at most 40 words, describing only how this physical product looks: what it is, shape, colour, visible parts. Products follow European standards. "Автомат" is a DIN-rail miniature circuit breaker. No brands, no text, no background, no explanations.`
 
-export type ProductInfo = { name: string; category: string; color: string }
+export type ProductInfo = {
+  name: string
+  description: string
+  category: string
+  color: string
+}
 
-async function describe({ name, category, color }: ProductInfo, env: Env) {
-  const product = `${name}, категория: ${category}${color && `, цвет: ${color}`}`
+async function describe({ name, description, category, color }: ProductInfo, env: Env) {
+  const product =
+    `${name}, категория: ${category}` +
+    (color && `, цвет: ${color}`) +
+    (description && `, описание: ${description}`)
   const result = (await env.AI.run(DESCRIBE_MODEL, {
     max_tokens: 120,
     temperature: 0.2,

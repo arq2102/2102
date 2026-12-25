@@ -30,10 +30,10 @@ async function readJson(request: Request) {
   return body as Record<string, unknown>
 }
 
-function text(value: unknown, field: string, required = true) {
+function text(value: unknown, field: string, required = true, maxLength = 200) {
   const result = typeof value === 'string' ? value.trim() : ''
   if (required && !result) throw new ApiError(400, `Заполните поле «${field}»`)
-  if (result.length > 200) throw new ApiError(400, `Поле «${field}» слишком длинное`)
+  if (result.length > maxLength) throw new ApiError(400, `Поле «${field}» слишком длинное`)
   return result
 }
 
@@ -62,7 +62,7 @@ function checkWhole(unit: string, qty: number) {
 
 async function listProducts(env: Env) {
   const { results } = await env.DB.prepare(
-    `SELECT p.id, p.sku, p.name, p.category, p.color, p.image, p.unit, p.price,
+    `SELECT p.id, p.sku, p.name, p.description, p.category, p.color, p.image, p.unit, p.price,
             p.min_qty / 100.0 AS minQty,
             COALESCE(s.qty, 0) / 100.0 AS stock,
             COALESCE(s.qty, 0) < p.min_qty AS low
@@ -82,6 +82,7 @@ function productFields(body: Record<string, unknown>) {
   return {
     sku: text(body.sku, 'Артикул'),
     name: text(body.name, 'Название'),
+    description: text(body.description, 'Описание', false, 1000),
     category: text(body.category, 'Категория'),
     color: text(body.color, 'Цвет', false),
     minQty: toHundredths(body.minQty ?? 0, 'Минимальный остаток', true),
@@ -101,9 +102,9 @@ async function createProduct(request: Request, env: Env) {
   // batch выполняет оба запроса вместе: товар не появится без остатка
   const [result] = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO products (sku, name, category, color, unit, min_qty, price)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(p.sku, p.name, p.category, p.color, body.unit, p.minQty, p.price),
+      `INSERT INTO products (sku, name, description, category, color, unit, min_qty, price)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(p.sku, p.name, p.description, p.category, p.color, body.unit, p.minQty, p.price),
     env.DB.prepare(
       'INSERT INTO stock (product_id, qty) SELECT id, ?2 FROM products WHERE sku = ?1',
     ).bind(p.sku, stock),
@@ -113,16 +114,58 @@ async function createProduct(request: Request, env: Env) {
 }
 
 // Единицу измерения не меняем: по ней уже могли быть операции
-async function updateProduct(id: number, request: Request, env: Env) {
-  const p = productFields(await readJson(request))
-  const result = await env.DB.prepare(
-    `UPDATE products SET sku = ?, name = ?, category = ?, color = ?, min_qty = ?, price = ?
-     WHERE id = ?`,
-  )
-    .bind(p.sku, p.name, p.category, p.color, p.minQty, p.price, id)
-    .run()
+async function updateProduct(id: number, request: Request, env: Env, ctx: ExecutionContext) {
+  const body = await readJson(request)
+  const p = productFields(body)
 
-  if (!result.meta.changes) throw new ApiError(404, 'Товар не найден')
+  const product = await env.DB.prepare('SELECT unit FROM products WHERE id = ?')
+    .bind(id)
+    .first<{ unit: string }>()
+  if (!product) throw new ApiError(404, 'Товар не найден')
+
+  const update = env.DB.prepare(
+    // Рисунок из images/ привязан к артикулу: при новом артикуле запоминаем старый ключ
+    `UPDATE products
+     SET image = CASE WHEN image = '' AND sku <> ?1 THEN sku ELSE image END,
+         sku = ?1, name = ?2, category = ?3, color = ?4, min_qty = ?5, price = ?6,
+         description = ?7
+     WHERE id = ?8`,
+  ).bind(p.sku, p.name, p.category, p.color, p.minQty, p.price, p.description, id)
+
+  // Остаток приходит, только если его исправили: иначе форма, открытая давно,
+  // затёрла бы изменения с других устройств
+  if (body.stock === undefined) {
+    await update.run()
+    return Response.json({ id })
+  }
+
+  const stock = toHundredths(body.stock, 'Остаток', true)
+  checkWhole(product.unit, stock)
+  await env.DB.batch([
+    update,
+    env.DB.prepare(
+      `INSERT INTO stock (product_id, qty) SELECT id, ?2 FROM products WHERE id = ?1
+       ON CONFLICT (product_id) DO UPDATE SET qty = ?2`,
+    ).bind(id, stock),
+  ])
+  notifyStock(ctx)
+  return Response.json({ id })
+}
+
+// Вместе с товаром удаляются его остаток и история операций
+async function deleteProduct(id: number, env: Env, ctx: ExecutionContext) {
+  const product = await env.DB.prepare('SELECT image FROM products WHERE id = ?')
+    .bind(id)
+    .first<{ image: string }>()
+  if (!product) throw new ApiError(404, 'Товар не найден')
+
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM movements WHERE product_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM stock WHERE product_id = ?').bind(id),
+    env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id),
+  ])
+
+  ctx.waitUntil(deleteAiImage(product.image, env))
   return Response.json({ id })
 }
 
@@ -193,6 +236,11 @@ async function listMovements(productId: string | null, env: Env) {
 const stockRoom = (ctx: ExecutionContext) =>
   (ctx.exports.StockRoom as unknown as DurableObjectNamespace<StockRoom>).getByName('main')
 
+// Рассылка идёт в фоне: если она не удалась, остаток всё равно сохранён
+function notifyStock(ctx: ExecutionContext) {
+  ctx.waitUntil(stockRoom(ctx).notify().catch(console.error))
+}
+
 // delta: любое число, плюс — добавить, минус — списать
 async function changeStock(request: Request, env: Env, ctx: ExecutionContext) {
   const { id, delta } = await readJson(request)
@@ -221,14 +269,18 @@ async function changeStock(request: Request, env: Env, ctx: ExecutionContext) {
 
   if (!result.meta.changes) throw new ApiError(409, 'Недостаточно товара на складе')
 
-  // Рассылка идёт в фоне: если она не удалась, остаток всё равно сохранён
-  ctx.waitUntil(stockRoom(ctx).notify().catch(console.error))
+  notifyStock(ctx)
   return Response.json(await getStock(env))
 }
 
 // --- Рисунки ---
 
 const AI_PREFIX = 'ai-'
+
+// Удаляет из KV только картинки от Workers AI, рисунки из images/ остаются
+async function deleteAiImage(key: string, env: Env) {
+  if (key.startsWith(AI_PREFIX)) await env.IMAGES.delete(key).catch(console.error)
+}
 
 // Рисунки лежат в KV. Ключ — артикул (файлы из images/) или ai-… (от Workers AI).
 // Для товара без рисунка отдаём default
@@ -261,7 +313,7 @@ async function getImage(encodedKey: string, env: Env) {
 // Ключ каждый раз новый, поэтому браузер и KV не покажут старую картинку
 async function createImage(id: number, env: Env, ctx: ExecutionContext) {
   const product = await env.DB.prepare(
-    'SELECT name, category, color, image FROM products WHERE id = ?',
+    'SELECT name, description, category, color, image FROM products WHERE id = ?',
   )
     .bind(id)
     .first<ProductInfo & { image: string }>()
@@ -274,9 +326,16 @@ async function createImage(id: number, env: Env, ctx: ExecutionContext) {
 
   const image = `${AI_PREFIX}${id}-${crypto.randomUUID()}`
   await env.IMAGES.put(image, Uint8Array.from(atob(jpeg), (char) => char.charCodeAt(0)))
-  await env.DB.prepare('UPDATE products SET image = ? WHERE id = ?').bind(image, id).run()
+  const saved = await env.DB.prepare('UPDATE products SET image = ? WHERE id = ?')
+    .bind(image, id)
+    .run()
+  // Пока ИИ рисовал, товар могли удалить
+  if (!saved.meta.changes) {
+    await deleteAiImage(image, env)
+    throw new ApiError(404, 'Товар не найден')
+  }
 
-  if (product.image) ctx.waitUntil(env.IMAGES.delete(product.image).catch(console.error))
+  ctx.waitUntil(deleteAiImage(product.image, env))
   // Новая запись видна в KV не сразу, поэтому саму картинку тоже отдаём странице
   return Response.json({ image, preview: `data:image/jpeg;base64,${jpeg}` }, { status: 201 })
 }
@@ -306,7 +365,10 @@ async function route(request: Request, env: Env, ctx: ExecutionContext) {
     return createProduct(request, env)
   }
   if (productId && method === 'PUT') {
-    return updateProduct(Number(productId), request, env)
+    return updateProduct(Number(productId), request, env, ctx)
+  }
+  if (productId && method === 'DELETE') {
+    return deleteProduct(Number(productId), env, ctx)
   }
   if (pathname === '/api/movements' && method === 'GET') {
     return Response.json(await listMovements(searchParams.get('productId'), env))

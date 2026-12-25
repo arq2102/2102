@@ -91,10 +91,11 @@ export default function App() {
     }
   }
 
-  // Новому товару сразу рисуем картинку
-  async function productSaved(newId?: number) {
+  // Новому товару рисуем картинку сразу, старому — если попросили в редакторе
+  async function productSaved(id: number, draw: boolean) {
     await load()
-    if (newId) await drawImage(newId)
+    if (draw) await drawImage(id)
+    else showMessage(id, 'Сохранено')
   }
 
   // Остаток меняет база, а страница показывает то, что она вернула
@@ -167,6 +168,7 @@ export default function App() {
                 saving={saving}
                 drawing={drawing.includes(product.id)}
                 onChange={(delta) => void saveChange(product, delta)}
+                onEdit={() => setDialog({ kind: 'product', product })}
                 onDraw={() => {
                   if (confirm(`Нарисовать новую картинку для «${product.name}»? Она заменит текущую.`)) {
                     void drawImage(product.id)
@@ -184,7 +186,13 @@ export default function App() {
         <MovementForm product={dialog.product} type={dialog.type} onClose={close} onSaved={load} />
       )}
       {dialog?.kind === 'product' && (
-        <ProductForm product={dialog.product} categories={categories} onClose={close} onSaved={(newId) => void productSaved(newId)} />
+        <ProductForm
+          product={dialog.product}
+          categories={categories}
+          onClose={close}
+          onSaved={(id, draw) => void productSaved(id, draw)}
+          onDeleted={() => void load()}
+        />
       )}
     </main>
   )

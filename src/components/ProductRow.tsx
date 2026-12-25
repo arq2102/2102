@@ -13,12 +13,13 @@ type ProductRowProps = {
   drawing: boolean // пока Workers AI рисует картинку
   onChange: (delta: number) => void
   onDraw: () => void
+  onEdit: () => void
 }
 
 // Остаток и подпись приходят из App; строка только показывает их и сообщает о нажатии.
 // Картинка и бейдж — отдельные функции из dashboard.tsx, на остаток они не влияют
 export function ProductRow(props: ProductRowProps) {
-  const { product, message, saving, drawing, onChange, onDraw } = props
+  const { product, message, saving, drawing, onChange, onDraw, onEdit } = props
   const [amount, setAmount] = useState('1')
   const qty = toNumber(amount)
   const disabled = saving || !(qty > 0)
@@ -32,6 +33,9 @@ export function ProductRow(props: ProductRowProps) {
           {product.sku} · {product.category}
           {product.color && ` · ${product.color}`}
         </div>
+        {product.description && (
+          <div className="line-clamp-2 text-sm text-muted-foreground">{product.description}</div>
+        )}
         {message && (
           <div className={`text-xs ${message.isError ? 'text-destructive' : 'text-blue-600'}`}>
             {message.text}
@@ -79,6 +83,16 @@ export function ProductRow(props: ProductRowProps) {
           onClick={onDraw}
         >
           ✨
+        </Button>
+        <Button
+          size="sm"
+          variant="outline"
+          title="Изменить или удалить товар"
+          aria-label="Изменить товар"
+          disabled={drawing}
+          onClick={onEdit}
+        >
+          ✏️
         </Button>
       </div>
     </div>

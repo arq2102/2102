@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { ProductImage } from '@/components/dashboard'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { api, formatNumber, toNumber, type MovementType, type Product } from '@/lib/api'
@@ -7,7 +8,10 @@ import { api, formatNumber, toNumber, type MovementType, type Product } from '@/
 function FormDialog(props: {
   title: string
   onClose: () => void
+  validate?: () => boolean // false — в полях есть ошибки, сохранять нельзя
   onSubmit: () => Promise<unknown>
+  onDelete?: () => Promise<unknown> // есть только у редактора товара
+  deleteWarning?: string
   children: ReactNode
 }) {
   const ref = useRef<HTMLDialogElement>(null)
@@ -18,17 +22,28 @@ function FormDialog(props: {
     if (!ref.current?.open) ref.current?.showModal()
   }, [])
 
-  async function submit(event: FormEvent) {
-    event.preventDefault()
+  async function run(action: () => Promise<unknown>) {
     setSaving(true)
     setError('')
     try {
-      await props.onSubmit()
+      await action()
       props.onClose()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
       setSaving(false)
     }
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    if (props.validate && !props.validate()) {
+      // Переходим к первому полю с ошибкой: в длинной форме его может быть не видно
+      requestAnimationFrame(() =>
+        ref.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(),
+      )
+      return
+    }
+    void run(props.onSubmit)
   }
 
   return (
@@ -37,11 +52,24 @@ function FormDialog(props: {
       onClose={props.onClose}
       className="m-auto w-[min(26rem,calc(100%-2rem))] rounded-xl border bg-background p-5 text-foreground backdrop:bg-black/50"
     >
-      <form onSubmit={submit} className="flex flex-col gap-3">
+      <form noValidate={props.validate !== undefined} onSubmit={submit} className="flex flex-col gap-3">
         <h2 className="text-lg font-semibold">{props.title}</h2>
         {props.children}
         {error && <p className="text-sm text-destructive">{error}</p>}
         <div className="flex justify-end gap-2">
+          {props.onDelete && (
+            <Button
+              type="button"
+              variant="destructive"
+              className="mr-auto"
+              disabled={saving}
+              onClick={() => {
+                if (confirm(props.deleteWarning)) void run(props.onDelete!)
+              }}
+            >
+              Удалить
+            </Button>
+          )}
           <Button type="button" variant="outline" onClick={props.onClose}>
             Отмена
           </Button>
@@ -54,11 +82,12 @@ function FormDialog(props: {
   )
 }
 
-function Field(props: { label: string; children: ReactNode }) {
+function Field(props: { label: string; error?: string; children: ReactNode }) {
   return (
     <label className="flex flex-col gap-1 text-sm font-medium">
       {props.label}
       {props.children}
+      {props.error && <span className="text-xs font-normal text-destructive">{props.error}</span>}
     </label>
   )
 }
@@ -124,25 +153,72 @@ export function MovementForm(props: {
   )
 }
 
+type ProductFields = Record<
+  | 'sku' | 'name' | 'description' | 'category' | 'color'
+  | 'unit' | 'stock' | 'minQty' | 'price',
+  string
+>
+type FieldErrors = Partial<ProductFields>
+
+function quantityError(value: string, unit: string) {
+  const qty = toNumber(value)
+  if (Number.isNaN(qty)) return 'Введите число, например 10'
+  if (qty < 0) return 'Не может быть меньше нуля'
+  if (qty > 1_000_000) return 'Не больше 1 000 000'
+  if (unit === 'шт' && !Number.isInteger(qty)) return 'Для штук нужно целое число'
+  if (!/^\d+([.,]\d{1,2})?$/.test(value.trim())) return 'Не больше двух знаков после запятой'
+}
+
+// Подсказки для полей с ошибками. Сервер проверяет то же самое ещё раз
+function validateProduct(form: ProductFields): FieldErrors {
+  const errors: FieldErrors = {}
+  const price = toNumber(form.price)
+
+  if (!form.name.trim()) errors.name = 'Введите название товара'
+  if (!form.sku.trim()) errors.sku = 'Введите артикул, например AVT-16'
+  if (!form.category.trim()) errors.category = 'Выберите категорию или впишите новую'
+  if (form.description.trim().length > 1000) errors.description = 'Не больше 1000 символов'
+  for (const key of ['name', 'sku', 'category', 'color'] as const) {
+    if (form[key].trim().length > 200) errors[key] = 'Не больше 200 символов'
+  }
+
+  errors.stock = quantityError(form.stock, form.unit)
+  errors.minQty = quantityError(form.minQty, form.unit)
+
+  if (Number.isNaN(price)) errors.price = 'Введите число, например 1500'
+  else if (price < 0) errors.price = 'Цена не может быть отрицательной'
+  else if (!Number.isSafeInteger(price)) errors.price = 'Нужно целое число тенге'
+
+  return errors
+}
+
 export function ProductForm(props: {
   product: Product | null // null — новый товар
   categories: string[]
   onClose: () => void
-  onSaved: (newId?: number) => void // newId — номер только что созданного товара
+  onSaved: (id: number, draw: boolean) => void // draw — нарисовать картинку
+  onDeleted: () => void
 }) {
   const { product } = props
-  const [form, setForm] = useState({
+  const [form, setForm] = useState<ProductFields>({
     sku: product?.sku ?? '',
     name: product?.name ?? '',
+    description: product?.description ?? '',
     category: product?.category ?? '',
     color: product?.color ?? '',
     unit: product?.unit ?? 'шт',
-    stock: '0',
+    stock: String(product?.stock ?? 0),
     minQty: String(product?.minQty ?? 0),
     price: String(product?.price ?? 0),
   })
-  const field = (key: keyof typeof form) => ({
+  const [redraw, setRedraw] = useState(false)
+  const [startStock] = useState(form.stock)
+  // Подсказки появляются после первой попытки сохранить и исчезают, когда поле исправлено
+  const [tried, setTried] = useState(false)
+  const errors = tried ? validateProduct(form) : {}
+  const field = (key: keyof ProductFields) => ({
     value: form[key],
+    'aria-invalid': errors[key] !== undefined,
     onChange: (e: { target: { value: string } }) =>
       setForm({ ...form, [key]: e.target.value }),
   })
@@ -151,65 +227,101 @@ export function ProductForm(props: {
     <FormDialog
       title={product ? 'Изменить товар' : 'Новый товар'}
       onClose={props.onClose}
+      validate={() => {
+        setTried(true)
+        return Object.values(validateProduct(form)).every((error) => error === undefined)
+      }}
       onSubmit={async () => {
         const body = {
           ...form,
-          stock: toNumber(form.stock),
+          // Остаток отправляем, только если его исправили
+          stock: product && form.stock === startStock ? undefined : toNumber(form.stock),
           minQty: toNumber(form.minQty),
           price: toNumber(form.price),
         }
         if (product) {
           await api(`/products/${product.id}`, 'PUT', body)
-          props.onSaved()
+          props.onSaved(product.id, redraw)
         } else {
           const { id } = await api<{ id: number }>('/products', 'POST', body)
-          props.onSaved(id)
+          props.onSaved(id, true)
         }
       }}
+      onDelete={
+        product
+          ? async () => {
+              await api(`/products/${product.id}`, 'DELETE')
+              props.onDeleted()
+            }
+          : undefined
+      }
+      deleteWarning={
+        product
+          ? `Удалить «${product.name}»? На складе сейчас ${formatNumber(product.stock)} ${product.unit}. ` +
+            'Остаток и история операций тоже удалятся, вернуть их нельзя.'
+          : undefined
+      }
     >
-      <Field label="Название">
-        <Input autoFocus required {...field('name')} />
+      {product && (
+        <div className="flex items-center gap-3">
+          <ProductImage product={product} />
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={redraw} onChange={(e) => setRedraw(e.target.checked)} />
+            Нарисовать новую картинку после сохранения
+          </label>
+        </div>
+      )}
+      <Field label="Название" error={errors.name}>
+        <Input autoFocus {...field('name')} />
       </Field>
-      <Field label="Артикул">
-        <Input required {...field('sku')} />
+      <Field label="Описание" error={errors.description}>
+        <textarea
+          rows={2}
+          placeholder="Необязательно"
+          className="rounded-lg border bg-background px-2.5 py-1 font-normal aria-invalid:border-destructive"
+          {...field('description')}
+        />
       </Field>
-      <Field label="Категория">
-        <Input required list="categories" {...field('category')} />
+      <Field label="Артикул" error={errors.sku}>
+        <Input {...field('sku')} />
+      </Field>
+      <Field label="Категория" error={errors.category}>
+        <Input list="categories" {...field('category')} />
         <datalist id="categories">
           {props.categories.map((category) => (
             <option key={category} value={category} />
           ))}
         </datalist>
       </Field>
-      <Field label="Цвет">
-        <Input list="colors" placeholder="Необязательно" {...field('color')} />
-        <datalist id="colors">
-          {COLORS.map((color) => (
-            <option key={color} value={color} />
-          ))}
-        </datalist>
-      </Field>
-      <Field label="Единица">
-        <select
-          className="h-8 rounded-lg border bg-background px-2 disabled:opacity-50"
-          disabled={product !== null}
-          {...field('unit')}
-        >
-          <option value="шт">шт</option>
-          <option value="м">м</option>
-        </select>
-      </Field>
-      {!product && (
-        <Field label="Начальный остаток">
-          <Input required inputMode="decimal" {...field('stock')} />
+      <div className="grid grid-cols-2 items-start gap-3">
+        <Field label="Цвет" error={errors.color}>
+          <Input list="colors" placeholder="Необязательно" {...field('color')} />
+          <datalist id="colors">
+            {COLORS.map((color) => (
+              <option key={color} value={color} />
+            ))}
+          </datalist>
         </Field>
-      )}
-      <Field label="Минимальный остаток">
-        <Input required inputMode="decimal" {...field('minQty')} />
-      </Field>
-      <Field label="Цена закупки, ₸">
-        <Input required inputMode="numeric" {...field('price')} />
-      </Field>
+        <Field label="Единица">
+          <select
+            className="h-8 rounded-lg border bg-background px-2 disabled:opacity-50"
+            disabled={product !== null}
+            {...field('unit')}
+          >
+            <option value="шт">шт</option>
+            <option value="м">м</option>
+          </select>
+        </Field>
+        <Field label={product ? 'Остаток' : 'Начальный остаток'} error={errors.stock}>
+          <Input inputMode="decimal" {...field('stock')} />
+        </Field>
+        <Field label="Минимальный остаток" error={errors.minQty}>
+          <Input inputMode="decimal" {...field('minQty')} />
+        </Field>
+        <Field label="Цена закупки, ₸" error={errors.price}>
+          <Input inputMode="numeric" {...field('price')} />
+        </Field>
+      </div>
     </FormDialog>
   )
 }
