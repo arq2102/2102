@@ -9,7 +9,7 @@ export type Product = {
   category: string
   color: string // пустая строка — не указан
   image: string // ключ картинки из редактора, пустая строка — рисунок по артикулу
-  preview?: string // только что сохранённая картинка, пока её может не быть в KV
+  preview?: string // новая картинка, пока её может не быть в KV
   unit: Unit
   price: number
   minQty: number

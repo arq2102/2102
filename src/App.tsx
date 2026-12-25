@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Filters, Header, HistoryList, StatsCards } from '@/components/dashboard'
 import { MovementForm, ProductForm } from '@/components/forms'
 import { ProductRow, type RowMessage } from '@/components/ProductRow'
@@ -19,7 +19,7 @@ export default function App() {
   const [movements, setMovements] = useState<Movement[]>([])
   // Остатки и подписи хранятся здесь, а не в ProductRow:
   // строка исчезает при фильтре и поиске, и её состояние пропадало бы вместе с ней
-  const { stocks, refreshStock, changeStock } = useStock()
+  const { stocks, productsVersion, pictures, addPicture, refreshStock, changeStock } = useStock()
   const [messages, setMessages] = useState<Record<number, RowMessage>>({})
   const [saving, setSaving] = useState(false)
   const [tab, setTab] = useState<'stock' | 'history'>('stock')
@@ -31,13 +31,17 @@ export default function App() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
+  const lastLoad = useRef(0)
   const load = useCallback(async () => {
+    const current = ++lastLoad.current
     try {
       const [nextProducts, nextMovements] = await Promise.all([
         api<Product[]>('/products'),
         api<Movement[]>('/movements'),
         refreshStock(),
       ])
+      // Пока ждали ответ, началась новая загрузка: этот список уже устарел
+      if (current !== lastLoad.current) return
       setProducts(nextProducts)
       setMovements(nextMovements)
       setError('')
@@ -48,9 +52,11 @@ export default function App() {
     }
   }, [refreshStock])
 
+  // Загружаем список при открытии и каждый раз, когда товары изменили в редакторе,
+  // даже если это сделали на другом устройстве
   useEffect(() => {
     void load()
-  }, [load])
+  }, [load, productsVersion])
 
   // Сохраняем выбранную категорию, когда она меняется
   useEffect(() => {
@@ -60,7 +66,7 @@ export default function App() {
   // Товары с текущим остатком из stocks: от него зависят «Заканчивается» и фильтр
   const liveProducts = products.map((p) => {
     const stock = stocks[p.id] ?? p.stock
-    return { ...p, stock, low: stock < p.minQty }
+    return { ...p, stock, low: stock < p.minQty, preview: pictures[p.image] }
   })
 
   // Всего на складе: сумма остатков всех товаров
@@ -74,12 +80,10 @@ export default function App() {
   const showMessage = (id: number, text: string, isError = false) =>
     setMessages((prev) => ({ ...prev, [id]: { text, isError } }))
 
-  async function productSaved(id: number, picture: string | null) {
-    await load()
+  async function productSaved(id: number, image: string, picture: string | null) {
     // Новая запись видна в KV не сразу, поэтому показываем картинку из редактора
-    if (picture) {
-      setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, preview: picture } : p)))
-    }
+    if (picture) addPicture(image, picture)
+    await load()
     showMessage(id, 'Сохранено')
   }
 
@@ -169,7 +173,7 @@ export default function App() {
           product={dialog.product}
           categories={categories}
           onClose={close}
-          onSaved={(id, picture) => void productSaved(id, picture)}
+          onSaved={(id, image, picture) => void productSaved(id, image, picture)}
           onDeleted={() => void load()}
         />
       )}

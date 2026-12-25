@@ -197,7 +197,8 @@ export function ProductForm(props: {
   product: Product | null // null — новый товар
   categories: string[]
   onClose: () => void
-  onSaved: (id: number, picture: string | null) => void // picture — новая картинка
+  // image и picture — ключ новой картинки и она сама, если её меняли
+  onSaved: (id: number, image: string, picture: string | null) => void
   onDeleted: () => void
 }) {
   const { product } = props
@@ -244,11 +245,11 @@ export function ProductForm(props: {
           picture,
         }
         if (product) {
-          await api(`/products/${product.id}`, 'PUT', body)
-          props.onSaved(product.id, picture)
+          const { image } = await api<{ image: string }>(`/products/${product.id}`, 'PUT', body)
+          props.onSaved(product.id, image, picture)
         } else {
-          const { id } = await api<{ id: number }>('/products', 'POST', body)
-          props.onSaved(id, picture)
+          const { id, image } = await api<{ id: number; image: string }>('/products', 'POST', body)
+          props.onSaved(id, image, picture)
         }
       }}
       onDelete={

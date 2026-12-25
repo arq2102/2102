@@ -12,6 +12,12 @@ export async function getStock(env: Env) {
   return Object.fromEntries(results.map((row) => [row.id, row.qty]))
 }
 
+// Сообщение «товары изменились». image и picture есть, если поменяли картинку
+export type ProductsMessage = { type: 'products'; image: string; picture: string | null }
+
+// Длиннее не рассылаем: страницы возьмут такую картинку из KV
+const MAX_PICTURE = 900_000
+
 /** Одна «комната» на весь склад: держит WebSocket всех открытых страниц */
 export class StockRoom extends DurableObject<Env> {
   #lastNotify = 0
@@ -29,7 +35,18 @@ export class StockRoom extends DurableObject<Env> {
     const current = ++this.#lastNotify
     const message = JSON.stringify(await getStock(this.env))
     // Пока читали, пришло новое изменение: свежие числа разошлёт его вызов
-    if (current !== this.#lastNotify) return
+    if (current === this.#lastNotify) this.#send(message)
+  }
+
+  // Товар добавили, изменили или удалили: страницы сами запросят свежий список.
+  // Картинку шлём сразу: в KV на другом устройстве она может появиться не сразу
+  notifyProducts(image: string, picture: string | null) {
+    const small = picture !== null && picture.length <= MAX_PICTURE
+    const message: ProductsMessage = { type: 'products', image, picture: small ? picture : null }
+    this.#send(JSON.stringify(message))
+  }
+
+  #send(message: string) {
     for (const socket of this.ctx.getWebSockets()) {
       try {
         socket.send(message)

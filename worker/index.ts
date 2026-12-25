@@ -90,7 +90,7 @@ function productFields(body: Record<string, unknown>) {
   }
 }
 
-async function createProduct(request: Request, env: Env) {
+async function createProduct(request: Request, env: Env, ctx: ExecutionContext) {
   const body = await readJson(request)
   const p = productFields(body)
   if (body.unit !== 'м' && body.unit !== 'шт') {
@@ -112,7 +112,8 @@ async function createProduct(request: Request, env: Env) {
     ).bind(p.sku, stock),
   ]))
 
-  return Response.json({ id: result.meta.last_row_id }, { status: 201 })
+  notifyProducts(ctx, image, body.picture)
+  return Response.json({ id: result.meta.last_row_id, image }, { status: 201 })
 }
 
 // Единицу измерения не меняем: по ней уже могли быть операции
@@ -156,8 +157,9 @@ async function updateProduct(id: number, request: Request, env: Env, ctx: Execut
   await orDeletePicture(image, env, env.DB.batch(queries))
 
   if (stock !== null) notifyStock(ctx)
+  notifyProducts(ctx, image, body.picture)
   if (image) ctx.waitUntil(deletePicture(product.image, env))
-  return Response.json({ id })
+  return Response.json({ id, image })
 }
 
 // Вместе с товаром удаляются его остаток и история операций
@@ -173,6 +175,7 @@ async function deleteProduct(id: number, env: Env, ctx: ExecutionContext) {
     env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id),
   ])
 
+  notifyProducts(ctx)
   ctx.waitUntil(deletePicture(product.image, env))
   return Response.json({ id })
 }
@@ -247,6 +250,12 @@ const stockRoom = (ctx: ExecutionContext) =>
 // Рассылка идёт в фоне: если она не удалась, остаток всё равно сохранён
 function notifyStock(ctx: ExecutionContext) {
   ctx.waitUntil(stockRoom(ctx).notify().catch(console.error))
+}
+
+// Сообщает открытым страницам об изменении из редактора
+function notifyProducts(ctx: ExecutionContext, image = '', picture: unknown = null) {
+  const sent = image && typeof picture === 'string' ? picture : null
+  ctx.waitUntil(stockRoom(ctx).notifyProducts(image, sent).catch(console.error))
 }
 
 // delta: любое число, плюс — добавить, минус — списать
@@ -405,7 +414,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext) {
     return Response.json(await listProducts(env))
   }
   if (pathname === '/api/products' && method === 'POST') {
-    return createProduct(request, env)
+    return createProduct(request, env, ctx)
   }
   if (productId && method === 'PUT') {
     return updateProduct(Number(productId), request, env, ctx)
