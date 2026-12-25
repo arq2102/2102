@@ -60,18 +60,29 @@ function checkWhole(unit: string, qty: number) {
 
 // --- Товары ---
 
-async function listProducts(env: Env) {
-  const { results } = await env.DB.prepare(
-    `SELECT p.id, p.sku, p.name, p.description, p.category, p.color, p.image, p.unit, p.price,
+type ProductRow = { stock: number; price: number; low: number }
+
+const SELECT_PRODUCTS = `SELECT p.id, p.sku, p.name, p.description, p.category, p.color, p.image, p.unit, p.price,
             p.min_qty / 100.0 AS minQty,
             COALESCE(s.qty, 0) / 100.0 AS stock,
             COALESCE(s.qty, 0) < p.min_qty AS low
      FROM products p
-     LEFT JOIN stock s ON s.product_id = p.id
-     ORDER BY p.category, p.name`,
-  ).all<{ stock: number; price: number; low: number }>()
+     LEFT JOIN stock s ON s.product_id = p.id`
+
+async function listProducts(env: Env) {
+  const { results } = await env.DB.prepare(
+    `${SELECT_PRODUCTS} ORDER BY p.category, p.name`,
+  ).all<ProductRow>()
 
   return results.map((product) => ({ ...product, low: product.low === 1 }))
+}
+
+async function getProduct(id: number, env: Env) {
+  const product = await env.DB.prepare(`${SELECT_PRODUCTS} WHERE p.id = ?`)
+    .bind(id)
+    .first<ProductRow>()
+  if (!product) throw new ApiError(404, 'Товар не найден')
+  return { ...product, low: product.low === 1 }
 }
 
 function productFields(body: Record<string, unknown>) {
@@ -425,6 +436,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext) {
   }
   if (pathname === '/api/products' && method === 'POST') {
     return createProduct(request, env, ctx)
+  }
+  if (productId && method === 'GET') {
+    return Response.json(await getProduct(Number(productId), env))
   }
   if (productId && method === 'PUT') {
     return updateProduct(Number(productId), request, env, ctx)

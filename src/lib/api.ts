@@ -29,6 +29,16 @@ export type Movement = {
   createdAt: string
 }
 
+// Ошибка с кодом ответа: 404 — не найдено, 409 — конфликт и так далее
+export class ApiError extends Error {
+  status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+}
+
 export async function api<T>(path: string, method = 'GET', body?: unknown) {
   const res = await fetch(`/api${path}`, {
     method,
@@ -36,7 +46,7 @@ export async function api<T>(path: string, method = 'GET', body?: unknown) {
     body: body ? JSON.stringify(body) : undefined,
   })
   const data = (await res.json().catch(() => null)) as { error?: string } | null
-  if (!res.ok) throw new Error(data?.error ?? `Ошибка ${res.status}`)
+  if (!res.ok) throw new ApiError(res.status, data?.error ?? `Ошибка ${res.status}`)
   return data as T
 }
 
