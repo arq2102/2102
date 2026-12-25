@@ -359,7 +359,17 @@ async function preparePicture(action: string, request: Request, env: Env) {
     )
   }
   const jpeg = await drawing.catch((error) => {
-    console.error(error)
+    console.error(`Workers AI (${action}): ${error}`)
+    // Фильтр модели: чаще всего срабатывает на логотипы известных марок
+    if (String(error).includes('flagged')) {
+      throw new ApiError(
+        422,
+        action === 'improve'
+          ? 'ИИ отклонил это фото. Так бывает, если на нём виден логотип известной марки. ' +
+            'Снимите товар без логотипа или оставьте своё фото как есть'
+          : 'ИИ отклонил это описание. Уберите название марки и попробуйте ещё раз',
+      )
+    }
     throw new ApiError(502, 'ИИ не смог подготовить картинку, попробуйте позже')
   })
   return Response.json({ picture: JPEG_URL + jpeg })
