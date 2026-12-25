@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router'
 import { ProductImage, StockBadge } from '@/components/dashboard'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -26,7 +27,9 @@ export function ProductRow(props: ProductRowProps) {
     <div className="flex flex-wrap items-center gap-3 py-3">
       <ProductImage product={product} />
       <div className="min-w-48 flex-1">
-        <div className="font-medium">{product.name}</div>
+        <div className="font-medium">
+          <Link to={`/product/${product.id}`}>{product.name}</Link>
+        </div>
         <div className="text-xs text-muted-foreground">
           {product.sku} · {product.category}
           {product.color && ` · ${product.color}`}
