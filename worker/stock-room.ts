@@ -46,6 +46,17 @@ export class StockRoom extends DurableObject<Env> {
     this.#send(JSON.stringify(message))
   }
 
+  // Счётчик вопросов помощнику, один на весь сайт. Сутки считаем по времени Казахстана.
+  // false — на сегодня вопросы закончились
+  takeQuestion(limit: number) {
+    const day = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Almaty' })
+    const saved = this.ctx.storage.kv.get<{ day: string; count: number }>('questions')
+    const count = saved?.day === day ? saved.count : 0
+    if (count >= limit) return false
+    this.ctx.storage.kv.put('questions', { day, count: count + 1 })
+    return true
+  }
+
   #send(message: string) {
     for (const socket of this.ctx.getWebSockets()) {
       try {

@@ -1,4 +1,5 @@
 // Количества в базе хранятся в сотых долях: 150 = 1,5
+import { askAssistant } from './assistant'
 import { authenticate } from './auth'
 import { drawProduct, improvePhoto } from './draw'
 import { getStock, StockRoom } from './stock-room'
@@ -413,6 +414,26 @@ async function getImage(encodedKey: string, env: Env) {
   })
 }
 
+// --- Помощник ---
+
+const MAX_QUESTIONS_PER_DAY = 100
+
+async function answerQuestion(request: Request, env: Env, ctx: ExecutionContext) {
+  const question = text((await readJson(request)).question, 'Вопрос', true, 500)
+  // Вопрос считаем до обращения к модели: неудачные тоже тратят лимит Workers AI
+  if (!(await stockRoom(ctx).takeQuestion(MAX_QUESTIONS_PER_DAY))) {
+    throw new ApiError(
+      429,
+      `Сегодня складу уже задали ${MAX_QUESTIONS_PER_DAY} вопросов. Спросите завтра`,
+    )
+  }
+  const reply = await askAssistant(question, env).catch((error) => {
+    console.error(`Workers AI (assistant): ${error}`)
+    throw new ApiError(502, 'Помощник не смог ответить, попробуйте ещё раз')
+  })
+  return Response.json(reply)
+}
+
 // --- Сводка ---
 
 async function getStats(env: Env) {
@@ -471,6 +492,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext) {
   const action = pathname.match(/^\/api\/images\/(draw|improve)$/)?.[1]
   if (action && method === 'POST') {
     return preparePicture(action, request, env)
+  }
+  if (pathname === '/api/assistant' && method === 'POST') {
+    return answerQuestion(request, env, ctx)
   }
   if (pathname === '/api/stats' && method === 'GET') {
     return Response.json(await getStats(env))

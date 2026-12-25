@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { Assistant } from '@/components/Assistant'
 import { Filters, Header, HistoryList, StatsCards } from '@/components/dashboard'
 import { MovementForm, ProductForm } from '@/components/forms'
 import { ProductRow, type RowMessage } from '@/components/ProductRow'
@@ -124,6 +125,8 @@ export default function App() {
       </Header>
 
       <StatsCards products={liveProducts} />
+
+      <Assistant />
 
       <div className="flex gap-2">
         <Button variant={tab === 'stock' ? 'default' : 'outline'} onClick={() => setTab('stock')}>
