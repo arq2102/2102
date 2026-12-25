@@ -10,16 +10,14 @@ type ProductRowProps = {
   product: Product // с текущим остатком из App
   message?: RowMessage
   saving: boolean // пока сервер отвечает, кнопки выключены
-  drawing: boolean // пока Workers AI рисует картинку
   onChange: (delta: number) => void
-  onDraw: () => void
   onEdit: () => void
 }
 
 // Остаток и подпись приходят из App; строка только показывает их и сообщает о нажатии.
 // Картинка и бейдж — отдельные функции из dashboard.tsx, на остаток они не влияют
 export function ProductRow(props: ProductRowProps) {
-  const { product, message, saving, drawing, onChange, onDraw, onEdit } = props
+  const { product, message, saving, onChange, onEdit } = props
   const [amount, setAmount] = useState('1')
   const qty = toNumber(amount)
   const disabled = saving || !(qty > 0)
@@ -77,19 +75,8 @@ export function ProductRow(props: ProductRowProps) {
         <Button
           size="sm"
           variant="outline"
-          title="Нарисовать картинку с помощью ИИ"
-          aria-label="Нарисовать картинку"
-          disabled={drawing}
-          onClick={onDraw}
-        >
-          ✨
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
           title="Изменить или удалить товар"
           aria-label="Изменить товар"
-          disabled={drawing}
           onClick={onEdit}
         >
           ✏️

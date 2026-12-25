@@ -22,8 +22,6 @@ export default function App() {
   const { stocks, refreshStock, changeStock } = useStock()
   const [messages, setMessages] = useState<Record<number, RowMessage>>({})
   const [saving, setSaving] = useState(false)
-  // Номера товаров, для которых сейчас рисуется картинка
-  const [drawing, setDrawing] = useState<number[]>([])
   const [tab, setTab] = useState<'stock' | 'history'>('stock')
   const [search, setSearch] = useState('')
   // При старте берём сохранённую категорию, а если её нет — «Все категории»
@@ -76,26 +74,13 @@ export default function App() {
   const showMessage = (id: number, text: string, isError = false) =>
     setMessages((prev) => ({ ...prev, [id]: { text, isError } }))
 
-  // Картинку рисует Workers AI на сервере, страница получает её ключ в KV
-  async function drawImage(id: number) {
-    setDrawing((prev) => [...prev, id])
-    showMessage(id, 'Рисую картинку…')
-    try {
-      const drawn = await api<{ image: string; preview: string }>(`/products/${id}/image`, 'POST')
-      setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, ...drawn } : p)))
-      showMessage(id, 'Картинка готова')
-    } catch (e) {
-      showMessage(id, e instanceof Error ? e.message : String(e), true)
-    } finally {
-      setDrawing((prev) => prev.filter((other) => other !== id))
-    }
-  }
-
-  // Новому товару рисуем картинку сразу, старому — если попросили в редакторе
-  async function productSaved(id: number, draw: boolean) {
+  async function productSaved(id: number, picture: string | null) {
     await load()
-    if (draw) await drawImage(id)
-    else showMessage(id, 'Сохранено')
+    // Новая запись видна в KV не сразу, поэтому показываем картинку из редактора
+    if (picture) {
+      setProducts((prev) => prev.map((p) => (p.id === id ? { ...p, preview: picture } : p)))
+    }
+    showMessage(id, 'Сохранено')
   }
 
   // Остаток меняет база, а страница показывает то, что она вернула
@@ -166,14 +151,8 @@ export default function App() {
                 product={product}
                 message={messages[product.id]}
                 saving={saving}
-                drawing={drawing.includes(product.id)}
                 onChange={(delta) => void saveChange(product, delta)}
                 onEdit={() => setDialog({ kind: 'product', product })}
-                onDraw={() => {
-                  if (confirm(`Нарисовать новую картинку для «${product.name}»? Она заменит текущую.`)) {
-                    void drawImage(product.id)
-                  }
-                }}
               />
             ))}
           </div>
@@ -190,7 +169,7 @@ export default function App() {
           product={dialog.product}
           categories={categories}
           onClose={close}
-          onSaved={(id, draw) => void productSaved(id, draw)}
+          onSaved={(id, picture) => void productSaved(id, picture)}
           onDeleted={() => void load()}
         />
       )}

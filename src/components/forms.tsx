@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { ProductImage } from '@/components/dashboard'
+import { PictureField } from '@/components/PictureField'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { api, formatNumber, toNumber, type MovementType, type Product } from '@/lib/api'
@@ -9,6 +9,7 @@ function FormDialog(props: {
   title: string
   onClose: () => void
   validate?: () => boolean // false — в полях есть ошибки, сохранять нельзя
+  busy?: boolean // ИИ готовит картинку, сохранять рано
   onSubmit: () => Promise<unknown>
   onDelete?: () => Promise<unknown> // есть только у редактора товара
   deleteWarning?: string
@@ -73,7 +74,7 @@ function FormDialog(props: {
           <Button type="button" variant="outline" onClick={props.onClose}>
             Отмена
           </Button>
-          <Button type="submit" disabled={saving}>
+          <Button type="submit" disabled={saving || props.busy}>
             {saving ? 'Сохраняю…' : 'Сохранить'}
           </Button>
         </div>
@@ -196,7 +197,7 @@ export function ProductForm(props: {
   product: Product | null // null — новый товар
   categories: string[]
   onClose: () => void
-  onSaved: (id: number, draw: boolean) => void // draw — нарисовать картинку
+  onSaved: (id: number, picture: string | null) => void // picture — новая картинка
   onDeleted: () => void
 }) {
   const { product } = props
@@ -211,7 +212,8 @@ export function ProductForm(props: {
     minQty: String(product?.minQty ?? 0),
     price: String(product?.price ?? 0),
   })
-  const [redraw, setRedraw] = useState(false)
+  const [picture, setPicture] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   const [startStock] = useState(form.stock)
   // Подсказки появляются после первой попытки сохранить и исчезают, когда поле исправлено
   const [tried, setTried] = useState(false)
@@ -227,6 +229,7 @@ export function ProductForm(props: {
     <FormDialog
       title={product ? 'Изменить товар' : 'Новый товар'}
       onClose={props.onClose}
+      busy={busy}
       validate={() => {
         setTried(true)
         return Object.values(validateProduct(form)).every((error) => error === undefined)
@@ -238,13 +241,14 @@ export function ProductForm(props: {
           stock: product && form.stock === startStock ? undefined : toNumber(form.stock),
           minQty: toNumber(form.minQty),
           price: toNumber(form.price),
+          picture,
         }
         if (product) {
           await api(`/products/${product.id}`, 'PUT', body)
-          props.onSaved(product.id, redraw)
+          props.onSaved(product.id, picture)
         } else {
           const { id } = await api<{ id: number }>('/products', 'POST', body)
-          props.onSaved(id, true)
+          props.onSaved(id, picture)
         }
       }}
       onDelete={
@@ -262,15 +266,14 @@ export function ProductForm(props: {
           : undefined
       }
     >
-      {product && (
-        <div className="flex items-center gap-3">
-          <ProductImage product={product} />
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={redraw} onChange={(e) => setRedraw(e.target.checked)} />
-            Нарисовать новую картинку после сохранения
-          </label>
-        </div>
-      )}
+      <PictureField
+        product={product}
+        info={form}
+        value={picture}
+        busy={busy}
+        onChange={setPicture}
+        onBusyChange={setBusy}
+      />
       <Field label="Название" error={errors.name}>
         <Input autoFocus {...field('name')} />
       </Field>

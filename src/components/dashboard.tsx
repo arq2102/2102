@@ -91,13 +91,17 @@ type ProductActions = {
   onMovement: (type: MovementType, product: Product) => void
 }
 
-// Картинка от Workers AI, а если её нет — рисунок по артикулу
-export function ProductImage({ product }: { product: Product }) {
+// Картинка из редактора, а если её нет — рисунок по артикулу
+export function ProductImage(props: {
+  product: Pick<Product, 'sku' | 'image' | 'preview'>
+  className?: string
+}) {
+  const { product, className = 'size-14' } = props
   return (
     <img
       src={product.preview ?? `/api/images/${encodeURIComponent(product.image || product.sku)}`}
       alt=""
-      className="size-14 shrink-0 rounded-lg"
+      className={`shrink-0 rounded-lg object-contain ${className}`}
     />
   )
 }

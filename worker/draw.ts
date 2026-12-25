@@ -1,4 +1,4 @@
-// Картинку товара рисует Workers AI в два шага:
+// Новую картинку товара Workers AI рисует в два шага:
 // 1) языковая модель описывает товар по-английски — так рисунок получается точнее;
 // 2) FLUX рисует его по этому описанию
 const DESCRIBE_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
@@ -15,7 +15,8 @@ export type ProductInfo = {
 
 async function describe({ name, description, category, color }: ProductInfo, env: Env) {
   const product =
-    `${name}, категория: ${category}` +
+    name +
+    (category && `, категория: ${category}`) +
     (color && `, цвет: ${color}`) +
     (description && `, описание: ${description}`)
   const result = (await env.AI.run(DESCRIBE_MODEL, {
@@ -30,16 +31,30 @@ async function describe({ name, description, category, color }: ProductInfo, env
   return result.response || product
 }
 
-// Возвращает готовый JPEG в виде строки base64
+const IMPROVE_PROMPT =
+  'Replace the background with a plain light grey studio background and improve the lighting to soft and even. ' +
+  'Remove hands, tools and other objects. Do not change the product itself: ' +
+  'keep its shape, proportions, colours and markings exactly as in the photo.'
+
+// Рисует товар по названию и описанию. Возвращает JPEG в виде строки base64
 export async function drawProduct(product: ProductInfo, env: Env) {
-  const form = new FormData()
-  form.append(
-    'prompt',
+  const prompt =
     `Product photo for an online store catalogue: ${await describe(product, env)} ` +
-      'Single object, centered, filling the frame, plain light grey background, soft shadow, no text, no logos.',
-  )
+    'Single object, centered, filling the frame, plain light grey background, soft shadow, no text, no logos.'
+  return runFlux(prompt, env)
+}
+
+// Меняет на фото только фон и свет. Фото — JPEG не больше 512×512
+export async function improvePhoto(photo: Uint8Array<ArrayBuffer>, env: Env) {
+  return runFlux(IMPROVE_PROMPT, env, photo)
+}
+
+async function runFlux(prompt: string, env: Env, photo?: Uint8Array<ArrayBuffer>) {
+  const form = new FormData()
+  form.append('prompt', prompt)
   form.append('width', '512')
   form.append('height', '512')
+  if (photo) form.append('input_image_0', new Blob([photo], { type: 'image/jpeg' }), 'photo.jpg')
 
   // Эта модель принимает только multipart-форму, её собирает Response
   const multipart = new Response(form)

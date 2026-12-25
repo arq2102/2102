@@ -1,6 +1,6 @@
 // Количества в базе хранятся в сотых долях: 150 = 1,5
 import { authenticate } from './auth'
-import { drawProduct, type ProductInfo } from './draw'
+import { drawProduct, improvePhoto } from './draw'
 import { getStock, StockRoom } from './stock-room'
 
 export { StockRoom }
@@ -99,16 +99,18 @@ async function createProduct(request: Request, env: Env) {
   const stock = toHundredths(body.stock ?? 0, 'Начальный остаток', true)
   checkWhole(body.unit, stock)
 
+  const image = await savePicture(body.picture, env)
+
   // batch выполняет оба запроса вместе: товар не появится без остатка
-  const [result] = await env.DB.batch([
+  const [result] = await orDeletePicture(image, env, env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO products (sku, name, description, category, color, unit, min_qty, price)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(p.sku, p.name, p.description, p.category, p.color, body.unit, p.minQty, p.price),
+      `INSERT INTO products (sku, name, description, category, color, unit, min_qty, price, image)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(p.sku, p.name, p.description, p.category, p.color, body.unit, p.minQty, p.price, image),
     env.DB.prepare(
       'INSERT INTO stock (product_id, qty) SELECT id, ?2 FROM products WHERE sku = ?1',
     ).bind(p.sku, stock),
-  ])
+  ]))
 
   return Response.json({ id: result.meta.last_row_id }, { status: 201 })
 }
@@ -118,37 +120,43 @@ async function updateProduct(id: number, request: Request, env: Env, ctx: Execut
   const body = await readJson(request)
   const p = productFields(body)
 
-  const product = await env.DB.prepare('SELECT unit FROM products WHERE id = ?')
+  const product = await env.DB.prepare('SELECT unit, image FROM products WHERE id = ?')
     .bind(id)
-    .first<{ unit: string }>()
+    .first<{ unit: string; image: string }>()
   if (!product) throw new ApiError(404, 'Товар не найден')
-
-  const update = env.DB.prepare(
-    // Рисунок из images/ привязан к артикулу: при новом артикуле запоминаем старый ключ
-    `UPDATE products
-     SET image = CASE WHEN image = '' AND sku <> ?1 THEN sku ELSE image END,
-         sku = ?1, name = ?2, category = ?3, color = ?4, min_qty = ?5, price = ?6,
-         description = ?7
-     WHERE id = ?8`,
-  ).bind(p.sku, p.name, p.category, p.color, p.minQty, p.price, p.description, id)
 
   // Остаток приходит, только если его исправили: иначе форма, открытая давно,
   // затёрла бы изменения с других устройств
-  if (body.stock === undefined) {
-    await update.run()
-    return Response.json({ id })
-  }
+  const stock = body.stock === undefined ? null : toHundredths(body.stock, 'Остаток', true)
+  if (stock !== null) checkWhole(product.unit, stock)
+  const image = await savePicture(body.picture, env)
 
-  const stock = toHundredths(body.stock, 'Остаток', true)
-  checkWhole(product.unit, stock)
-  await env.DB.batch([
-    update,
+  const queries = [
     env.DB.prepare(
-      `INSERT INTO stock (product_id, qty) SELECT id, ?2 FROM products WHERE id = ?1
-       ON CONFLICT (product_id) DO UPDATE SET qty = ?2`,
-    ).bind(id, stock),
-  ])
-  notifyStock(ctx)
+      // Рисунок из images/ привязан к артикулу: при новом артикуле запоминаем старый ключ
+      `UPDATE products
+       SET image = CASE
+             WHEN ?8 <> '' THEN ?8
+             WHEN image = '' AND sku <> ?1 THEN sku
+             ELSE image
+           END,
+           sku = ?1, name = ?2, category = ?3, color = ?4, min_qty = ?5, price = ?6,
+           description = ?7
+       WHERE id = ?9`,
+    ).bind(p.sku, p.name, p.category, p.color, p.minQty, p.price, p.description, image, id),
+  ]
+  if (stock !== null) {
+    queries.push(
+      env.DB.prepare(
+        `INSERT INTO stock (product_id, qty) SELECT id, ?2 FROM products WHERE id = ?1
+         ON CONFLICT (product_id) DO UPDATE SET qty = ?2`,
+      ).bind(id, stock),
+    )
+  }
+  await orDeletePicture(image, env, env.DB.batch(queries))
+
+  if (stock !== null) notifyStock(ctx)
+  if (image) ctx.waitUntil(deletePicture(product.image, env))
   return Response.json({ id })
 }
 
@@ -165,7 +173,7 @@ async function deleteProduct(id: number, env: Env, ctx: ExecutionContext) {
     env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id),
   ])
 
-  ctx.waitUntil(deleteAiImage(product.image, env))
+  ctx.waitUntil(deletePicture(product.image, env))
   return Response.json({ id })
 }
 
@@ -275,14 +283,80 @@ async function changeStock(request: Request, env: Env, ctx: ExecutionContext) {
 
 // --- Рисунки ---
 
-const AI_PREFIX = 'ai-'
+// Ключи картинок из редактора: pic-… и ai-… (так они назывались раньше)
+const isPicture = (key: string) => key.startsWith('pic-') || key.startsWith('ai-')
+const JPEG_URL = 'data:image/jpeg;base64,'
+const MAX_PICTURE = 2_000_000
 
-// Удаляет из KV только картинки от Workers AI, рисунки из images/ остаются
-async function deleteAiImage(key: string, env: Env) {
-  if (key.startsWith(AI_PREFIX)) await env.IMAGES.delete(key).catch(console.error)
+// Картинка приходит со страницы как строка data:image/jpeg;base64,…
+function parsePicture(value: unknown) {
+  if (typeof value !== 'string' || !value.startsWith(JPEG_URL)) {
+    throw new ApiError(400, 'Картинка: нужен JPEG')
+  }
+  if (value.length > MAX_PICTURE) throw new ApiError(413, 'Картинка слишком большая')
+  let bytes: Uint8Array<ArrayBuffer>
+  try {
+    bytes = Uint8Array.from(atob(value.slice(JPEG_URL.length)), (char) => char.charCodeAt(0))
+  } catch {
+    throw new ApiError(400, 'Картинка повреждена')
+  }
+  // С этих трёх байтов начинается любой JPEG
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
+    throw new ApiError(400, 'Картинка повреждена')
+  }
+  return bytes
 }
 
-// Рисунки лежат в KV. Ключ — артикул (файлы из images/) или ai-… (от Workers AI).
+// Кладёт картинку в KV и возвращает её ключ. Пустая строка — картинку не меняли.
+// Ключ каждый раз новый, поэтому браузер и KV не покажут старую картинку
+async function savePicture(value: unknown, env: Env) {
+  if (value === undefined || value === null) return ''
+  const bytes = parsePicture(value)
+  const key = `pic-${crypto.randomUUID()}`
+  await env.IMAGES.put(key, bytes)
+  return key
+}
+
+// Удаляет только картинки из редактора, рисунки из images/ остаются
+async function deletePicture(key: string, env: Env) {
+  if (isPicture(key)) await env.IMAGES.delete(key).catch(console.error)
+}
+
+// Если товар не сохранился, его новая картинка в KV не нужна
+async function orDeletePicture<T>(key: string, env: Env, saving: Promise<T>) {
+  try {
+    return await saving
+  } catch (error) {
+    await deletePicture(key, env)
+    throw error
+  }
+}
+
+// Готовит картинку для просмотра в редакторе. В KV она попадёт, когда товар сохранят
+async function preparePicture(action: string, request: Request, env: Env) {
+  const body = await readJson(request)
+  let drawing: Promise<string>
+  if (action === 'improve') {
+    drawing = improvePhoto(parsePicture(body.photo), env)
+  } else {
+    drawing = drawProduct(
+      {
+        name: text(body.name, 'Название'),
+        description: text(body.description, 'Описание', false, 1000),
+        category: text(body.category, 'Категория', false),
+        color: text(body.color, 'Цвет', false),
+      },
+      env,
+    )
+  }
+  const jpeg = await drawing.catch((error) => {
+    console.error(error)
+    throw new ApiError(502, 'ИИ не смог подготовить картинку, попробуйте позже')
+  })
+  return Response.json({ picture: JPEG_URL + jpeg })
+}
+
+// Рисунки лежат в KV. Ключ — артикул (файлы из images/) или pic-… (из редактора).
 // Для товара без рисунка отдаём default
 async function getImage(encodedKey: string, env: Env) {
   let key = 'default'
@@ -299,7 +373,7 @@ async function getImage(encodedKey: string, env: Env) {
 
   return new Response(body, {
     headers: {
-      'Content-Type': image && key.startsWith(AI_PREFIX) ? 'image/jpeg' : 'image/svg+xml',
+      'Content-Type': image && isPicture(key) ? 'image/jpeg' : 'image/svg+xml',
       // Коробку не запоминаем: настоящий рисунок может появиться в любой момент
       'Cache-Control': image ? 'private, max-age=3600' : 'no-store',
       // SVG — это документ: запрещаем в нём скрипты
@@ -307,37 +381,6 @@ async function getImage(encodedKey: string, env: Env) {
       'X-Content-Type-Options': 'nosniff',
     },
   })
-}
-
-// Рисует товар через Workers AI и сохраняет картинку в KV.
-// Ключ каждый раз новый, поэтому браузер и KV не покажут старую картинку
-async function createImage(id: number, env: Env, ctx: ExecutionContext) {
-  const product = await env.DB.prepare(
-    'SELECT name, description, category, color, image FROM products WHERE id = ?',
-  )
-    .bind(id)
-    .first<ProductInfo & { image: string }>()
-  if (!product) throw new ApiError(404, 'Товар не найден')
-
-  const jpeg = await drawProduct(product, env).catch((error) => {
-    console.error(error)
-    throw new ApiError(502, 'Не получилось нарисовать картинку, попробуйте позже')
-  })
-
-  const image = `${AI_PREFIX}${id}-${crypto.randomUUID()}`
-  await env.IMAGES.put(image, Uint8Array.from(atob(jpeg), (char) => char.charCodeAt(0)))
-  const saved = await env.DB.prepare('UPDATE products SET image = ? WHERE id = ?')
-    .bind(image, id)
-    .run()
-  // Пока ИИ рисовал, товар могли удалить
-  if (!saved.meta.changes) {
-    await deleteAiImage(image, env)
-    throw new ApiError(404, 'Товар не найден')
-  }
-
-  ctx.waitUntil(deleteAiImage(product.image, env))
-  // Новая запись видна в KV не сразу, поэтому саму картинку тоже отдаём странице
-  return Response.json({ image, preview: `data:image/jpeg;base64,${jpeg}` }, { status: 201 })
 }
 
 // --- Сводка ---
@@ -392,9 +435,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext) {
   if (imageKey && method === 'GET') {
     return getImage(imageKey, env)
   }
-  const drawId = pathname.match(/^\/api\/products\/(\d+)\/image$/)?.[1]
-  if (drawId && method === 'POST') {
-    return createImage(Number(drawId), env, ctx)
+  const action = pathname.match(/^\/api\/images\/(draw|improve)$/)?.[1]
+  if (action && method === 'POST') {
+    return preparePicture(action, request, env)
   }
   if (pathname === '/api/stats' && method === 'GET') {
     return Response.json(await getStats(env))
