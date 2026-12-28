@@ -1,7 +1,14 @@
 export type Unit = 'м' | 'шт'
 export type MovementType = 'in' | 'out' | 'adjust'
 
-export type Product = {
+// Откуда картинка. Пустые строки — не из интернета
+export type Credit = {
+  imageAuthor: string
+  imageLicense: string
+  imageSource: string
+}
+
+export type Product = Credit & {
   id: number
   sku: string
   name: string

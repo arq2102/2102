@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { PictureField } from '@/components/PictureField'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { api, formatNumber, toNumber, type MovementType, type Product } from '@/lib/api'
+import { api, formatNumber, toNumber, type Credit, type MovementType, type Product } from '@/lib/api'
 
 // Окно с формой: сохраняет, показывает ошибку сервера и закрывается
 function FormDialog(props: {
@@ -214,6 +214,7 @@ export function ProductForm(props: {
     price: String(product?.price ?? 0),
   })
   const [picture, setPicture] = useState<string | null>(null)
+  const [credit, setCredit] = useState<Credit | null>(null) // откуда новая картинка
   const [busy, setBusy] = useState(false)
   const [startStock] = useState(form.stock)
   // Подсказки появляются после первой попытки сохранить и исчезают, когда поле исправлено
@@ -243,6 +244,7 @@ export function ProductForm(props: {
           minQty: toNumber(form.minQty),
           price: toNumber(form.price),
           picture,
+          ...credit,
         }
         if (product) {
           const { image } = await api<{ image: string }>(`/products/${product.id}`, 'PUT', body)
@@ -271,8 +273,12 @@ export function ProductForm(props: {
         product={product}
         info={form}
         value={picture}
+        credit={credit}
         busy={busy}
-        onChange={setPicture}
+        onChange={(nextPicture, nextCredit) => {
+          setPicture(nextPicture)
+          setCredit(nextCredit)
+        }}
         onBusyChange={setBusy}
       />
       <Field label="Название" error={errors.name}>

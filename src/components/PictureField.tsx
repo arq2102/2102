@@ -1,11 +1,13 @@
 import { useRef, useState } from 'react'
 import { ProductImage } from '@/components/dashboard'
+import { PictureCredit } from '@/components/PictureCredit'
 import { Button } from '@/components/ui/button'
-import { api, type Product } from '@/lib/api'
+import { api, type Credit, type Product } from '@/lib/api'
 
 type Kind = 'own' | 'drawn' | 'found'
 // Картинка до и после улучшения. saved — её значение для формы, null — та, что уже стоит у товара
-type Pair = { before: string; saved: string | null; after: string }
+// credit — откуда исходная картинка
+type Pair = { before: string; saved: string | null; after: string; credit: Credit | null }
 // Что сказала модель, которая посмотрела на картинки: все попытки и номер лучшей.
 // model пустая — картинку не рисовали, а только проверили.
 // picture null — модель не нарисовала, score null — проверить не получилось
@@ -23,6 +25,13 @@ type FoundPicture = {
 }
 type Found = { query: string; best: number; pictures: FoundPicture[] }
 type Prepared = { picture: string; check: Check }
+
+// Лицензии CC BY требуют отметить, что картинку изменили
+const EDITED = ', изменено ИИ'
+const edited = (credit: Credit | null) =>
+  credit?.imageSource && !credit.imageLicense.endsWith(EDITED)
+    ? { ...credit, imageLicense: credit.imageLicense + EDITED }
+    : credit
 
 // Рисует фото на canvas и возвращает JPEG в виде data:-строки
 function toJpeg(photo: ImageBitmap, width: number, height: number, scale: number) {
@@ -74,11 +83,12 @@ export function PictureField(props: {
   product: Product | null
   info: { name: string; description: string; category: string; color: string }
   value: string | null // новая картинка или null — оставить прежнюю
+  credit: Credit | null // откуда новая картинка, null — не из интернета
   busy: boolean
-  onChange: (picture: string | null) => void
+  onChange: (picture: string | null, credit: Credit | null) => void
   onBusyChange: (busy: boolean) => void
 }) {
-  const { product, info, value, busy, onChange, onBusyChange } = props
+  const { product, info, value, credit, busy, onChange, onBusyChange } = props
   const fileInput = useRef<HTMLInputElement>(null)
   const shown = useRef<HTMLDivElement>(null)
   const [kind, setKind] = useState<Kind | null>(null)
@@ -86,13 +96,19 @@ export function PictureField(props: {
   const [found, setFound] = useState<Found | null>(null)
   const [pair, setPair] = useState<Pair | null>(null)
   const [error, setError] = useState('')
+  // Подпись той картинки, которая сейчас показана
+  const shownCredit = value || !product ? credit : {
+    imageAuthor: product.imageAuthor,
+    imageLicense: product.imageLicense,
+    imageSource: product.imageSource,
+  }
 
   async function run(nextKind: Kind, getPicture: () => Promise<{ picture: string; check?: Check }>) {
     onBusyChange(true)
     setError('')
     try {
       const next = await getPicture()
-      onChange(next.picture)
+      onChange(next.picture, null)
       setCheck(next.check ?? null)
       setFound(null)
       setPair(null)
@@ -111,16 +127,17 @@ export function PictureField(props: {
   async function improve() {
     const src = shown.current?.querySelector('img')?.src
     if (!src) return
-    const original = pair ?? { before: src, saved: value }
+    const original = pair ?? { before: src, saved: value, credit: shownCredit }
     onBusyChange(true)
     setError('')
     try {
       const photo = await shownPicture(original.before, 512)
       const next = await api<Prepared>('/images/improve', 'POST', { photo })
-      setPair({ before: original.before, saved: original.saved, after: next.picture })
+      setPair({ ...original, after: next.picture })
       setCheck(next.check)
       // Если товар изменился, оставляем исходную. Человек может выбрать иначе
-      onChange(next.check.good ? next.picture : original.saved)
+      if (next.check.good) onChange(next.picture, edited(original.credit))
+      else onChange(original.saved, original.credit)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -152,8 +169,12 @@ export function PictureField(props: {
     }
   }
 
-  function choose(picture: string) {
-    onChange(picture)
+  function choose(item: FoundPicture) {
+    onChange(item.picture, {
+      imageAuthor: item.author,
+      imageLicense: item.license,
+      imageSource: item.page,
+    })
     setCheck(null)
     setPair(null)
     setKind('found')
@@ -170,7 +191,7 @@ export function PictureField(props: {
     try {
       const next = await api<Found>('/images/search', 'POST', info)
       setFound(next)
-      if (next.best >= 0) choose(next.pictures[next.best].picture)
+      if (next.best >= 0) choose(next.pictures[next.best])
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -184,7 +205,7 @@ export function PictureField(props: {
   }
 
   function reset() {
-    onChange(null)
+    onChange(null, null)
     setKind(null)
     setCheck(null)
     setFound(null)
@@ -209,6 +230,7 @@ export function PictureField(props: {
           <p className="text-xs text-muted-foreground" role="status">
             {busy ? 'Готовлю и проверяю, до минуты…' : value ? 'Ещё не сохранена' : ''}
           </p>
+          <PictureCredit credit={shownCredit} />
         </div>
 
         <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
@@ -265,12 +287,12 @@ export function PictureField(props: {
 function BeforeAfter(props: {
   pair: Pair
   selected: string | null
-  onSelect: (picture: string | null) => void
+  onSelect: (picture: string | null, credit: Credit | null) => void
 }) {
   const { pair, selected, onSelect } = props
   const sides = [
-    { label: 'До', src: pair.before, value: pair.saved },
-    { label: 'После', src: pair.after, value: pair.after },
+    { label: 'До', src: pair.before, value: pair.saved, credit: pair.credit },
+    { label: 'После', src: pair.after, value: pair.after, credit: edited(pair.credit) },
   ]
   return (
     <section aria-label="До и после" className="flex flex-col gap-2 rounded-lg border p-3 text-xs">
@@ -286,7 +308,7 @@ function BeforeAfter(props: {
               className={`flex cursor-pointer flex-col gap-1 rounded-lg border p-2 text-left ${
                 chosen ? 'border-green-600 ring-2 ring-green-600' : ''
               }`}
-              onClick={() => onSelect(side.value)}
+              onClick={() => onSelect(side.value, side.credit)}
             >
               <span className="text-sm font-medium">{side.label}</span>
               <img
@@ -306,7 +328,7 @@ function BeforeAfter(props: {
 function FoundPictures(props: {
   found: Found
   selected: string | null
-  onSelect: (picture: string) => void
+  onSelect: (item: FoundPicture) => void
   onDraw: () => void
 }) {
   const { found, selected, onSelect, onDraw } = props
@@ -329,7 +351,7 @@ function FoundPictures(props: {
                   type="button"
                   aria-pressed={chosen}
                   className="flex cursor-pointer flex-col gap-1 text-left"
-                  onClick={() => onSelect(item.picture)}
+                  onClick={() => onSelect(item)}
                 >
                   <img
                     src={item.picture}

@@ -73,6 +73,7 @@ function checkWhole(unit: string, qty: number) {
 type ProductRow = { stock: number; price: number; low: number }
 
 const SELECT_PRODUCTS = `SELECT p.id, p.sku, p.name, p.description, p.category, p.color, p.image, p.unit, p.price,
+            p.image_author AS imageAuthor, p.image_license AS imageLicense, p.image_source AS imageSource,
             p.min_qty / 100.0 AS minQty,
             COALESCE(s.qty, 0) / 100.0 AS stock,
             COALESCE(s.qty, 0) < p.min_qty AS low
@@ -111,6 +112,21 @@ function productFields(body: Record<string, unknown>) {
   }
 }
 
+// Автор, лицензия и страница картинки. Ссылку принимаем только на Wikimedia Commons:
+// она показывается на сайте, и чужой адрес туда попасть не должен
+function pictureCredit(body: Record<string, unknown>) {
+  const source = text(body.imageSource, 'Источник картинки', false, 1000)
+  if (!source) return { author: '', license: '', source: '' }
+  if (!source.startsWith('https://commons.wikimedia.org/')) {
+    throw new ApiError(400, 'Источник картинки: нужна ссылка на Wikimedia Commons')
+  }
+  return {
+    author: text(body.imageAuthor, 'Автор картинки', false),
+    license: text(body.imageLicense, 'Лицензия картинки', false),
+    source,
+  }
+}
+
 async function createProduct(request: Request, env: Env, ctx: ExecutionContext) {
   const body = await readJson(request)
   const p = productFields(body)
@@ -120,14 +136,17 @@ async function createProduct(request: Request, env: Env, ctx: ExecutionContext) 
   const stock = toHundredths(body.stock ?? 0, 'Начальный остаток', true)
   checkWhole(body.unit, stock)
 
+  const credit = pictureCredit(body)
   const image = await savePicture(body.picture, env)
 
   // batch выполняет оба запроса вместе: товар не появится без остатка
   const [result] = await orDeletePicture(image, env, env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO products (sku, name, description, category, color, unit, min_qty, price, image)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).bind(p.sku, p.name, p.description, p.category, p.color, body.unit, p.minQty, p.price, image),
+      `INSERT INTO products (sku, name, description, category, color, unit, min_qty, price, image,
+                             image_author, image_license, image_source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).bind(p.sku, p.name, p.description, p.category, p.color, body.unit, p.minQty, p.price, image,
+      credit.author, credit.license, credit.source),
     env.DB.prepare(
       'INSERT INTO stock (product_id, qty) SELECT id, ?2 FROM products WHERE sku = ?1',
     ).bind(p.sku, stock),
@@ -151,6 +170,7 @@ async function updateProduct(id: number, request: Request, env: Env, ctx: Execut
   // затёрла бы изменения с других устройств
   const stock = body.stock === undefined ? null : toHundredths(body.stock, 'Остаток', true)
   if (stock !== null) checkWhole(product.unit, stock)
+  const credit = pictureCredit(body)
   const image = await savePicture(body.picture, env)
 
   const queries = [
@@ -163,9 +183,14 @@ async function updateProduct(id: number, request: Request, env: Env, ctx: Execut
              ELSE image
            END,
            sku = ?1, name = ?2, category = ?3, color = ?4, min_qty = ?5, price = ?6,
-           description = ?7
+           description = ?7,
+           -- Подпись меняется только вместе с картинкой
+           image_author = CASE WHEN ?8 <> '' THEN ?10 ELSE image_author END,
+           image_license = CASE WHEN ?8 <> '' THEN ?11 ELSE image_license END,
+           image_source = CASE WHEN ?8 <> '' THEN ?12 ELSE image_source END
        WHERE id = ?9`,
-    ).bind(p.sku, p.name, p.category, p.color, p.minQty, p.price, p.description, image, id),
+    ).bind(p.sku, p.name, p.category, p.color, p.minQty, p.price, p.description, image, id,
+      credit.author, credit.license, credit.source),
   ]
   if (stock !== null) {
     queries.push(

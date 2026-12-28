@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router'
 import { ProductImage, StockBadge } from '@/components/dashboard'
+import { PictureCredit } from '@/components/PictureCredit'
 import { useStock } from '@/hooks/useStock'
 import { api, ApiError, formatNumber, type Product } from '@/lib/api'
 
@@ -66,7 +67,10 @@ function ProductDetails({ id }: { id: string }) {
 
   return (
     <div className="flex flex-col gap-6 sm:flex-row">
-      <ProductImage product={product} className="size-72 max-w-full" />
+      <div className="flex w-72 max-w-full shrink-0 flex-col gap-2">
+        <ProductImage product={product} className="size-72 max-w-full" />
+        <PictureCredit credit={product} />
+      </div>
       <div className="flex min-w-0 flex-1 flex-col gap-4">
         <h1 className="text-2xl font-semibold wrap-break-word">{product.name}</h1>
         <div className="flex items-center gap-3">
