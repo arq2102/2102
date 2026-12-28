@@ -1,20 +1,37 @@
 // «Найти в интернете»: картинки товара из Wikimedia Commons, ключ не нужен.
-// 1) Gemma переводит название в короткий запрос на английском;
-// 2) ищем фото в Commons и скачиваем до пяти уменьшенных копий;
-// 3) Gemma смотрит на каждую и ставит оценку
+// 1) Gemma переводит название в три коротких запроса разными словами;
+// 2) ищем фото в Commons, и Gemma по названиям файлов отбирает пять подходящих;
+// 3) скачиваем их уменьшенные копии, Gemma смотрит на каждую и ставит оценку
 import { askGemma, checkPicture, productText, type ProductInfo } from './draw'
 
 const SEARCH = 'https://commons.wikimedia.org/w/rest.php/v1/search/page'
 const API = 'https://commons.wikimedia.org/w/api.php'
 const HEADERS = { 'User-Agent': 'product-image-search-bot/1.0' }
 const PICTURE_HOSTS = ['upload.wikimedia.org', 'thumb.wikimedia.org']
+const MAX_QUERIES = 3
 const MAX_PICTURES = 5
 const MAX_DOWNLOADS = 3 // Wikimedia просит не больше трёх запросов одновременно
 const MAX_BYTES = 1_400_000
 const TIMEOUT = 15_000
+const MAX_WAIT = 10 // секунд
 
-const QUERY = `Translate the product from an electrical supplies warehouse into a short search query for photos on Wikimedia Commons. Answer with 2 or 3 common English words and nothing else: the type of the product and, if it matters for the look, one feature. No ratings, sizes, article numbers or colours.
-For these products answer exactly like this: Автомат — DIN rail circuit breaker; УЗО — residual current device; Кабель ВВГнг — electrical cable copper; Выключатель — light switch; Щиток — distribution board; Розетка с заземлением — Schuko socket; Лампа 10 Вт — LED bulb; Клеммник WAGO — WAGO connector; Изолента — electrical tape.`
+const QUERY = `You search Wikimedia Commons for a photo of a product from an electrical supplies warehouse. Write 3 different short search queries, one per line, nothing else:
+1) the exact English name of the product type;
+2) the German name of the product type, because many such photos have German titles;
+3) another common English name or abbreviation.
+Each query has 2 or 3 words, one word only in German. No ratings, sizes, article numbers or colours.
+For these products answer exactly like this:
+Автомат: miniature circuit breaker / Leitungsschutzschalter / MCB circuit breaker
+УЗО: residual current device / Fehlerstromschutzschalter / RCCB
+Кабель ВВГнг: NYM cable / Stromkabel / copper power cable
+Розетка с заземлением: Schuko socket / Schuko Steckdose / power socket
+Розетка без заземления: Europlug socket / Steckdose / ungrounded socket
+Выключатель: light switch / Lichtschalter / rocker light switch
+Лампа 10 Вт: LED bulb / LED Lampe / LED lamp E27
+Клеммник WAGO: WAGO connector / WAGO Klemme / splicing connector
+Изолента: electrical tape / Isolierband / insulating tape`
+
+const PICK = `You choose photos for a shop catalogue by their file names. You get a product (in Russian) and a numbered list of files from Wikimedia Commons. Choose the 5 files that most likely show this type of product close up. The rating, size and brand may differ. File names tell little, so choose the best guesses, never refuse. Brand or model names together with the product type are a good sign. Avoid if possible: panels and cabinets full of devices, buildings, installation work, damaged, opened or antique items, books, diagrams, people and other products. Different series of photos are better than five shots of one item. Answer only with 5 numbers, best first, separated by commas.`
 
 export type FoundPicture = {
   jpeg: Uint8Array<ArrayBuffer>
@@ -39,28 +56,61 @@ type FileInfo = {
   }[]
 }
 
-async function get(url: URL) {
-  const response = await fetch(url, { headers: HEADERS, signal: AbortSignal.timeout(TIMEOUT) })
+// Одинаковые запросы Cloudflare помнит час, чтобы реже обращаться к Wikimedia
+const CACHE = { cacheEverything: true, cacheTtlByStatus: { '200-299': 3600, '300-599': -1 } }
+
+async function get(url: URL, retry = true): Promise<Response> {
+  const response = await fetch(url, {
+    headers: HEADERS,
+    signal: AbortSignal.timeout(TIMEOUT),
+    cf: CACHE,
+  })
   if (response.status === 429 || response.status === 503) {
-    throw new CommonsBusyError(`${url.hostname}: ${response.status}`)
+    await response.body?.cancel()
+    // Wikimedia сама говорит, сколько секунд подождать. Недолго — ждём и пробуем ещё раз
+    const seconds = Number(response.headers.get('Retry-After')) || 3
+    console.log(`Commons: ${url.hostname} ${response.status}, просит подождать ${seconds} с`)
+    if (!retry || seconds > MAX_WAIT) throw new CommonsBusyError(`${url.hostname}: ${response.status}`)
+    await new Promise((resolve) => setTimeout(resolve, seconds * 1000))
+    return get(url, false)
   }
   if (!response.ok) throw new Error(`${url.hostname}: ${response.status}`)
   return response
 }
 
-// Находит названия файлов, а вторым запросом узнаёт их адреса, авторов и лицензии
-async function search(query: string) {
-  const searchUrl = new URL(SEARCH)
-  searchUrl.search = new URLSearchParams({
-    q: `${query} filemime:image/jpeg`,
-    limit: '20',
-  }).toString()
-  const { pages = [] } = await (await get(searchUrl)).json<{ pages?: { title: string }[] }>()
+// Названия файлов по одному запросу
+async function searchTitles(query: string) {
+  const url = new URL(SEARCH)
+  url.search = new URLSearchParams({ q: `${query} filemime:image/jpeg`, limit: '20' }).toString()
+  const { pages = [] } = await (await get(url)).json<{ pages?: { title: string }[] }>()
   // Поиск находит и статьи, а нам нужны только файлы
-  const titles = pages
-    .map((page) => page.title)
-    .filter((title) => /^File:.*\.jpe?g$/i.test(title))
-    .slice(0, MAX_PICTURES)
+  return pages.map((page) => page.title).filter((title) => /^File:.*\.jpe?g$/i.test(title))
+}
+
+// Все найденные названия без повторов: сначала первые по каждому запросу, потом вторые…
+async function searchAll(queries: string[]) {
+  const results = await Promise.allSettled(queries.map(searchTitles))
+  const lists = results.map((result) => (result.status === 'fulfilled' ? result.value : []))
+  const longest = Math.max(...lists.map((list) => list.length))
+  const titles = Array.from({ length: longest }, (_, i) => lists.flatMap((list) => list[i] ?? []))
+  // Один запрос не прошёл — хватит остальных. Ничего не нашли из-за сбоя — это ошибка
+  const failed = results.find((result) => result.status === 'rejected')
+  if (longest === 0 && failed) throw failed.reason
+  return [...new Set(titles.flat())]
+}
+
+// Модель читает названия и отсеивает щиты, схемы и чужие товары ещё до скачивания
+async function pickTitles(titles: string[], product: ProductInfo, env: Env) {
+  if (titles.length === 0) return []
+  const list = titles.map((title, i) => `${i + 1}. ${title.replace(/^File:|\.\w+$/g, '')}`).join('\n')
+  const answer = await askGemma(PICK, `Product: ${productText(product)}\n\nFiles:\n${list}`, env)
+  const picked = (answer.match(/\d+/g) ?? []).flatMap((number) => titles[Number(number) - 1] ?? [])
+  // Назвала меньше пяти — добираем первыми из поиска
+  return [...new Set([...picked, ...titles])].slice(0, MAX_PICTURES)
+}
+
+// Адреса картинок, авторы и лицензии
+async function fileInfo(titles: string[]) {
   if (titles.length === 0) return []
 
   const infoUrl = new URL(API)
@@ -103,13 +153,18 @@ async function download(address: string) {
   return jpeg
 }
 
+// Оставляем только слова: в запросе не должно быть команд поиска
+const cleanQuery = (line: string) =>
+  line.replace(/^\s*\d+[.)]/, '').replace(/[^a-zäöüß0-9 -]/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)
+
 export async function findPictures(product: ProductInfo, env: Env) {
   const answer = await askGemma(QUERY, productText(product), env)
-  // Оставляем только слова: в запросе не должно быть команд поиска
-  const query = answer.split('\n')[0].replace(/[^a-z0-9 -]/gi, ' ').replace(/\s+/g, ' ').trim().slice(0, 60)
-  if (!query) throw new Error(`модель не составила запрос: ${answer.slice(0, 100)}`)
+  const queries = [...new Set(answer.split(/[\n/]/).map(cleanQuery).filter(Boolean))].slice(0, MAX_QUERIES)
+  if (queries.length === 0) throw new Error(`модель не составила запрос: ${answer.slice(0, 100)}`)
 
-  const files = await search(query)
+  const query = queries.join(', ')
+  const titles = await searchAll(queries)
+  const files = await fileInfo(await pickTitles(titles, product, env))
   const found: (FoundPicture | null)[] = files.map(() => null)
   let next = 0
   let failure: unknown
@@ -148,6 +203,6 @@ export async function findPictures(product: ProductInfo, env: Env) {
   const pictures = found.filter((picture) => picture !== null)
   // Файлы есть, но ни один не скачался: это сбой, а не «ничего не нашлось»
   if (pictures.length === 0 && failure) throw failure
-  console.log(`Commons «${query}»: ${pictures.map((p) => p.score).join(', ') || 'ничего'}`)
+  console.log(`Commons «${query}», файлов ${titles.length}: ${pictures.map((p) => p.score).join(', ') || 'ничего'}`)
   return { query, pictures }
 }

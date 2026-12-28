@@ -335,7 +335,7 @@ function FoundPictures(props: {
   return (
     <section aria-label="Найденные картинки" className="flex flex-col gap-2 rounded-lg border p-3 text-xs">
       <h3 className="text-sm font-medium">Найдено в Wikimedia Commons: {found.pictures.length}</h3>
-      <p className="text-muted-foreground">Запрос: {found.query}</p>
+      <p className="text-muted-foreground">Запросы: {found.query}</p>
       {found.pictures.length > 0 && (
         <ul className="grid grid-cols-2 gap-2">
           {found.pictures.map((item) => {
