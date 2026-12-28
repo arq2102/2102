@@ -57,8 +57,13 @@ export type ProductInfo = {
 
 type Verdict = { score: number; problems: string; comment: string }
 
-// score null — проверить картинку не получилось
-export type Drawing = { jpeg: string; score: number | null; good: boolean; comment: string; attempts: number }
+// Одна попытка. jpeg null — модель не нарисовала, score null — проверить не получилось
+type Attempt = { model: string; jpeg: string | null; score: number | null; comment: string }
+
+// attempts — все попытки по порядку, best — номер лучшей из них
+export type Drawing = { jpeg: string; good: boolean; best: number; attempts: Attempt[] }
+
+type Painter = { model: string; draw: () => Promise<string> }
 
 type Content = string | ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[]
 
@@ -95,15 +100,15 @@ function parseVerdict(answer: string): Verdict {
   return { score, problems: /^none\b/i.test(problems) ? '' : problems, comment: line('COMMENT') }
 }
 
-// Рисует и проверяет, пока картинка не подойдёт. Не подошла ни одна — отдаёт лучшую с замечанием
+// Рисует и проверяет, пока картинка не подойдёт. Не подошла ни одна — отдаёт лучшую
 async function drawUntilGood(
-  attempts: (() => Promise<string>)[],
+  painters: Painter[],
   check: (jpeg: string) => Promise<Verdict>,
 ): Promise<Drawing> {
-  let best: Drawing | null = null
+  const attempts: Attempt[] = []
+  let best = -1
   let lastError: unknown
-  for (const [index, draw] of attempts.entries()) {
-    const attempt = index + 1
+  for (const { model, draw } of painters) {
     let jpeg: string
     try {
       jpeg = await draw()
@@ -111,26 +116,28 @@ async function drawUntilGood(
       // Модель отказалась или сломалась — пробуем следующую
       console.error(`Workers AI (draw): ${error}`)
       lastError = error
+      attempts.push({ model, jpeg: null, score: null, comment: 'Модель не нарисовала картинку' })
       continue
     }
     const verdict = await check(jpeg).catch((error) => {
       console.error(`Workers AI (check): ${error}`)
       return null
     })
+    const index = attempts.push({
+      model,
+      jpeg,
+      score: verdict?.score ?? null,
+      comment: verdict?.comment ?? 'Проверить не получилось, посмотрите сами',
+    }) - 1
+    if (best < 0 || (verdict?.score ?? -1) > (attempts[best].score ?? -1)) best = index
     // Проверка сломалась — не тратим лимит на новые рисунки, решит человек
-    if (!verdict) {
-      return best ?? { jpeg, score: null, good: false, comment: '', attempts: attempt }
-    }
-    console.log(`Картинка, попытка ${attempt}: ${verdict.score}/10 ${verdict.problems}`)
-    const { score, comment } = verdict
-    if (!best || score > (best.score ?? 0)) {
-      best = { jpeg, score, good: score >= GOOD_SCORE, comment, attempts: attempt }
-    }
-    best.attempts = attempt
-    if (best.good) return best
+    if (!verdict) break
+    console.log(`Картинка, попытка ${index + 1}: ${verdict.score}/10 ${verdict.problems}`)
+    if (verdict.score >= GOOD_SCORE) break
   }
-  if (!best) throw lastError
-  return best
+  const chosen = attempts[best]
+  if (!chosen?.jpeg) throw lastError
+  return { jpeg: chosen.jpeg, good: (chosen.score ?? 0) >= GOOD_SCORE, best, attempts }
 }
 
 export async function checkDrawing(jpeg: string, product: string, env: Env) {
@@ -149,9 +156,9 @@ export async function drawProduct(product: ProductInfo, env: Env) {
     'Single product, whole product in frame, centered, plain light grey background, soft shadow, sharp focus. No text, no logos.'
   return drawUntilGood(
     [
-      () => runFlux2(KLEIN, prompt, env),
-      () => runSchnell(prompt, env),
-      () => runFlux2(DEV, prompt, env),
+      { model: 'FLUX.2 klein', draw: () => runFlux2(KLEIN, prompt, env) },
+      { model: 'FLUX.1 schnell', draw: () => runSchnell(prompt, env) },
+      { model: 'FLUX.2 dev', draw: () => runFlux2(DEV, prompt, env) },
     ],
     (jpeg) => checkDrawing(jpeg, text, env),
   )
@@ -169,7 +176,10 @@ Score the second picture from 0 to 10: 9-10 the same product on a clean backgrou
 // Меняет на фото только фон и свет. Фото — JPEG не больше 512×512
 export async function improvePhoto(photo: Uint8Array<ArrayBuffer>, env: Env) {
   const original = btoa(Array.from(photo, (byte) => String.fromCharCode(byte)).join(''))
-  const improve = () => runFlux2(KLEIN, IMPROVE_PROMPT, env, photo)
+  const improve = {
+    model: 'FLUX.2 klein',
+    draw: () => runFlux2(KLEIN, IMPROVE_PROMPT, env, photo),
+  }
   return drawUntilGood(
     [improve, improve],
     async (jpeg) =>

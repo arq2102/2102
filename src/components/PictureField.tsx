@@ -5,8 +5,10 @@ import { api, type Product } from '@/lib/api'
 
 type Source = { photo: string; square: string }
 type Kind = 'own' | 'improved' | 'drawn'
-// Что сказала модель, которая посмотрела на картинку. score null — проверка не удалась
-type Check = { score: number | null; good: boolean; comment: string; attempts: number }
+// Что сказала модель, которая посмотрела на картинки: все попытки и номер лучшей.
+// picture null — модель не нарисовала, score null — проверить не получилось
+type Attempt = { model: string; picture: string | null; score: number | null; comment: string }
+type Check = { good: boolean; best: number; attempts: Attempt[] }
 type Prepared = { picture: string; check: Check }
 
 // Рисует фото на canvas и возвращает JPEG в виде data:-строки
@@ -95,72 +97,110 @@ export function PictureField(props: {
   }
 
   return (
-    <div className="flex gap-3">
-      <div className="flex w-32 shrink-0 flex-col gap-1">
-        {value || product ? (
-          <ProductImage
-            product={{ sku: '', image: '', ...product, preview: value ?? product?.preview }}
-            className={`size-32 ${busy ? 'opacity-40' : ''}`}
-          />
-        ) : (
-          <div className="flex size-32 items-center justify-center rounded-lg border border-dashed text-xs text-muted-foreground">
-            Нет картинки
-          </div>
-        )}
-        <p className="text-xs text-muted-foreground" role="status">
-          {busy ? 'Готовлю и проверяю, до минуты…' : value ? 'Ещё не сохранена' : ''}
-        </p>
-      </div>
+    <div className="flex flex-col gap-3">
+      <div className="flex gap-3">
+        <div className="flex w-32 shrink-0 flex-col gap-1">
+          {value || product ? (
+            <ProductImage
+              product={{ sku: '', image: '', ...product, preview: value ?? product?.preview }}
+              className={`size-32 ${busy ? 'opacity-40' : ''}`}
+            />
+          ) : (
+            <div className="flex size-32 items-center justify-center rounded-lg border border-dashed text-xs text-muted-foreground">
+              Нет картинки
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground" role="status">
+            {busy ? 'Готовлю и проверяю, до минуты…' : value ? 'Ещё не сохранена' : ''}
+          </p>
+        </div>
 
-      <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
-        <input
-          ref={fileInput}
-          type="file"
-          accept="image/jpeg,image/png,image/webp"
-          aria-label="Файл с фото товара"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0]
-            e.target.value = '' // чтобы можно было выбрать тот же файл ещё раз
-            if (file) void upload(file)
-          }}
-        />
-        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => fileInput.current?.click()}>
-          {source ? 'Загрузить другое фото' : 'Загрузить своё фото'}
-        </Button>
-        {source && kind !== 'own' && (
-          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void run('own', async () => ({ picture: source.photo }))}>
-            Оставить моё фото как есть
+        <div className="flex min-w-0 flex-1 flex-col items-start gap-1.5">
+          <input
+            ref={fileInput}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            aria-label="Файл с фото товара"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              e.target.value = '' // чтобы можно было выбрать тот же файл ещё раз
+              if (file) void upload(file)
+            }}
+          />
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => fileInput.current?.click()}>
+            {source ? 'Загрузить другое фото' : 'Загрузить своё фото'}
           </Button>
-        )}
-        {source && (
-          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void improve(source.square)}>
-            {kind === 'improved' ? 'Улучшить ещё раз' : 'Улучшить моё фото через ИИ'}
+          {source && kind !== 'own' && (
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void run('own', async () => ({ picture: source.photo }))}>
+              Оставить моё фото как есть
+            </Button>
+          )}
+          {source && (
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void improve(source.square)}>
+              {kind === 'improved' ? 'Улучшить ещё раз' : 'Улучшить моё фото через ИИ'}
+            </Button>
+          )}
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={draw}>
+            {kind === 'drawn' ? 'Создать ещё раз' : 'Создать по описанию'}
           </Button>
-        )}
-        <Button type="button" size="sm" variant="outline" disabled={busy} onClick={draw}>
-          {kind === 'drawn' ? 'Создать ещё раз' : 'Создать по описанию'}
-        </Button>
-        {value && (
-          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={reset}>
-            {product ? 'Вернуть прежнюю' : 'Убрать картинку'}
-          </Button>
-        )}
-        {check && !busy && <CheckResult check={check} />}
-        {error && <p className="text-xs text-destructive">{error}</p>}
+          {value && (
+            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={reset}>
+              {product ? 'Вернуть прежнюю' : 'Убрать картинку'}
+            </Button>
+          )}
+          {error && <p className="text-xs text-destructive">{error}</p>}
+        </div>
       </div>
+      {check && !busy && <CheckResult check={check} />}
     </div>
   )
 }
 
 function CheckResult({ check }: { check: Check }) {
-  if (check.score === null) {
-    return <p className="text-xs text-muted-foreground">ИИ не смог проверить картинку, посмотрите сами</p>
-  }
   return (
-    <p className={`text-xs wrap-break-word ${check.good ? 'text-green-700' : 'text-destructive'}`}>
-      Проверка ИИ: {check.score} из 10. {check.comment}
-      {!check.good && ' Лучше создать ещё раз или загрузить своё фото.'}
-    </p>
+    <section aria-label="Проверка картинки" className="flex flex-col gap-2 rounded-lg border p-3 text-xs">
+      <h3 className="text-sm font-medium">Проверка картинки: Gemma посмотрела и оценила</h3>
+      <ol className="flex flex-col gap-2">
+        {check.attempts.map((attempt, index) => (
+          <li key={index} className="flex items-start gap-2">
+            {attempt.picture ? (
+              <img
+                src={attempt.picture}
+                alt={`Попытка ${index + 1}`}
+                className="size-14 shrink-0 rounded-md object-contain"
+              />
+            ) : (
+              <div className="size-14 shrink-0 rounded-md border border-dashed" />
+            )}
+            <div className="min-w-0 flex-1 wrap-break-word">
+              <div className="flex flex-wrap items-center gap-x-2">
+                <Score score={attempt.score} />
+                <span className="text-muted-foreground">
+                  Попытка {index + 1}, {attempt.model}
+                </span>
+                {index === check.best && <span className="font-medium">выбрана</span>}
+              </div>
+              <p>{attempt.comment}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+      {!check.good && (
+        <p className="text-destructive">
+          Хорошей картинки не получилось. Создайте ещё раз или загрузите своё фото.
+        </p>
+      )}
+    </section>
+  )
+}
+
+function Score({ score }: { score: number | null }) {
+  if (score === null) return <span className="text-muted-foreground">без оценки</span>
+  // С 8 баллов картинка считается хорошей, так же решает сервер
+  return (
+    <span className={`text-sm font-semibold ${score >= 8 ? 'text-green-700' : 'text-destructive'}`}>
+      {score} из 10
+    </span>
   )
 }

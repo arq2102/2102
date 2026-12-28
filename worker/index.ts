@@ -378,7 +378,7 @@ async function preparePicture(action: string, request: Request, env: Env) {
       env,
     )
   }
-  const { jpeg, ...check } = await drawing.catch((error) => {
+  const { jpeg, good, best, attempts } = await drawing.catch((error) => {
     console.error(`Workers AI (${action}): ${error}`)
     checkAiLimit(error)
     // Фильтр модели: чаще всего срабатывает на логотипы известных марок
@@ -393,7 +393,17 @@ async function preparePicture(action: string, request: Request, env: Env) {
     }
     throw new ApiError(502, 'ИИ не смог подготовить картинку, попробуйте позже')
   })
-  return Response.json({ picture: JPEG_URL + jpeg, check })
+  return Response.json({
+    picture: JPEG_URL + jpeg,
+    check: {
+      good,
+      best,
+      attempts: attempts.map(({ jpeg, ...attempt }) => ({
+        ...attempt,
+        picture: jpeg && JPEG_URL + jpeg,
+      })),
+    },
+  })
 }
 
 // Рисунки лежат в KV. Ключ — артикул (файлы из images/) или pic-… (из редактора).
