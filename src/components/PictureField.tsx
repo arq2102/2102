@@ -3,8 +3,9 @@ import { ProductImage } from '@/components/dashboard'
 import { Button } from '@/components/ui/button'
 import { api, type Product } from '@/lib/api'
 
-type Source = { photo: string; square: string }
-type Kind = 'own' | 'improved' | 'drawn' | 'found'
+type Kind = 'own' | 'drawn' | 'found'
+// Картинка до и после улучшения. saved — её значение для формы, null — та, что уже стоит у товара
+type Pair = { before: string; saved: string | null; after: string }
 // Что сказала модель, которая посмотрела на картинки: все попытки и номер лучшей.
 // model пустая — картинку не рисовали, а только проверили.
 // picture null — модель не нарисовала, score null — проверить не получилось
@@ -38,37 +39,33 @@ function toJpeg(photo: ImageBitmap, width: number, height: number, scale: number
 }
 
 // Фото с телефона весит мегабайты, поэтому уменьшаем его прямо в браузере
-async function readPhoto(file: File): Promise<Source> {
+async function readPhoto(file: File) {
   const photo = await createImageBitmap(file).catch(() => {
     throw new Error('Не удалось открыть файл. Подойдёт фото JPG, PNG или WebP')
   })
   const longest = Math.max(photo.width, photo.height)
   const scale = Math.min(1, 1024 / longest)
-  return {
-    photo: toJpeg(photo, photo.width * scale, photo.height * scale, scale),
-    // Для ИИ нужен квадрат 512×512: фото помещается в него целиком
-    square: toJpeg(photo, 512, 512, 512 / longest),
-  }
+  return toJpeg(photo, photo.width * scale, photo.height * scale, scale)
 }
 
 // Картинка, которая сейчас показана в редакторе, в виде JPEG. Рисунки SVG модель не понимает
-async function shownPicture(src: string) {
+async function shownPicture(src: string, size: number) {
   const image = new Image()
   image.src = src
   await image.decode().catch(() => {
     throw new Error('Не удалось открыть картинку')
   })
   const canvas = document.createElement('canvas')
-  canvas.width = canvas.height = 768
+  canvas.width = canvas.height = size
   const context = canvas.getContext('2d')!
   context.fillStyle = 'white'
-  context.fillRect(0, 0, 768, 768)
+  context.fillRect(0, 0, size, size)
   // Картинка помещается в квадрат целиком. У SVG без размеров берём квадрат
-  const width = image.naturalWidth || 768
-  const height = image.naturalHeight || 768
-  const scale = 768 / Math.max(width, height)
+  const width = image.naturalWidth || size
+  const height = image.naturalHeight || size
+  const scale = size / Math.max(width, height)
   const [w, h] = [width * scale, height * scale]
-  context.drawImage(image, (768 - w) / 2, (768 - h) / 2, w, h)
+  context.drawImage(image, (size - w) / 2, (size - h) / 2, w, h)
   return canvas.toDataURL('image/jpeg', 0.9)
 }
 
@@ -84,10 +81,10 @@ export function PictureField(props: {
   const { product, info, value, busy, onChange, onBusyChange } = props
   const fileInput = useRef<HTMLInputElement>(null)
   const shown = useRef<HTMLDivElement>(null)
-  const [source, setSource] = useState<Source | null>(null)
   const [kind, setKind] = useState<Kind | null>(null)
   const [check, setCheck] = useState<Check | null>(null)
   const [found, setFound] = useState<Found | null>(null)
+  const [pair, setPair] = useState<Pair | null>(null)
   const [error, setError] = useState('')
 
   async function run(nextKind: Kind, getPicture: () => Promise<{ picture: string; check?: Check }>) {
@@ -98,6 +95,7 @@ export function PictureField(props: {
       onChange(next.picture)
       setCheck(next.check ?? null)
       setFound(null)
+      setPair(null)
       setKind(nextKind)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -107,14 +105,28 @@ export function PictureField(props: {
   }
 
   const upload = (file: File) =>
-    run('own', async () => {
-      const next = await readPhoto(file)
-      setSource(next)
-      return { picture: next.photo }
-    })
+    run('own', async () => ({ picture: await readPhoto(file) }))
 
-  const improve = (photo: string) =>
-    run('improved', () => api<Prepared>('/images/improve', 'POST', { photo }))
+  // Улучшает картинку, которая сейчас показана. Повторное улучшение снова берёт исходную
+  async function improve() {
+    const src = shown.current?.querySelector('img')?.src
+    if (!src) return
+    const original = pair ?? { before: src, saved: value }
+    onBusyChange(true)
+    setError('')
+    try {
+      const photo = await shownPicture(original.before, 512)
+      const next = await api<Prepared>('/images/improve', 'POST', { photo })
+      setPair({ before: original.before, saved: original.saved, after: next.picture })
+      setCheck(next.check)
+      // Если товар изменился, оставляем исходную. Человек может выбрать иначе
+      onChange(next.check.good ? next.picture : original.saved)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      onBusyChange(false)
+    }
+  }
 
   function hasName() {
     if (info.name.trim()) return true
@@ -129,8 +141,9 @@ export function PictureField(props: {
     onBusyChange(true)
     setError('')
     setCheck(null)
+    setPair(null)
     try {
-      const photo = await shownPicture(src)
+      const photo = await shownPicture(src, 768)
       setCheck(await api<Check>('/images/check', 'POST', { ...info, photo }))
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -142,6 +155,7 @@ export function PictureField(props: {
   function choose(picture: string) {
     onChange(picture)
     setCheck(null)
+    setPair(null)
     setKind('found')
   }
 
@@ -152,6 +166,7 @@ export function PictureField(props: {
     setError('')
     setCheck(null)
     setFound(null)
+    setPair(null)
     try {
       const next = await api<Found>('/images/search', 'POST', info)
       setFound(next)
@@ -170,10 +185,10 @@ export function PictureField(props: {
 
   function reset() {
     onChange(null)
-    setSource(null)
     setKind(null)
     setCheck(null)
     setFound(null)
+    setPair(null)
     setError('')
   }
 
@@ -210,18 +225,8 @@ export function PictureField(props: {
             }}
           />
           <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => fileInput.current?.click()}>
-            {source ? 'Загрузить другое фото' : 'Загрузить своё фото'}
+            {kind === 'own' ? 'Загрузить другое фото' : 'Загрузить своё фото'}
           </Button>
-          {source && kind !== 'own' && (
-            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void run('own', async () => ({ picture: source.photo }))}>
-              Оставить моё фото как есть
-            </Button>
-          )}
-          {source && (
-            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void improve(source.square)}>
-              {kind === 'improved' ? 'Улучшить ещё раз' : 'Улучшить моё фото через ИИ'}
-            </Button>
-          )}
           <Button type="button" size="sm" variant="outline" disabled={busy} onClick={draw}>
             {kind === 'drawn' ? 'Создать ещё раз' : 'Создать по описанию'}
           </Button>
@@ -233,6 +238,11 @@ export function PictureField(props: {
               Проверить картинку
             </Button>
           )}
+          {(value || product) && (
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void improve()}>
+              {pair ? 'Улучшить ещё раз' : 'Улучшить картинку'}
+            </Button>
+          )}
           {value && (
             <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={reset}>
               {product ? 'Вернуть прежнюю' : 'Убрать картинку'}
@@ -241,11 +251,55 @@ export function PictureField(props: {
           {error && <p className="text-xs text-destructive">{error}</p>}
         </div>
       </div>
-      {check && !busy && <CheckResult check={check} />}
+      {pair && !busy && (
+        <BeforeAfter pair={pair} selected={value} onSelect={onChange} />
+      )}
+      {check && !busy && <CheckResult check={check} improved={pair !== null} />}
       {found && !busy && (
         <FoundPictures found={found} selected={value} onSelect={choose} onDraw={draw} />
       )}
     </div>
+  )
+}
+
+function BeforeAfter(props: {
+  pair: Pair
+  selected: string | null
+  onSelect: (picture: string | null) => void
+}) {
+  const { pair, selected, onSelect } = props
+  const sides = [
+    { label: 'До', src: pair.before, value: pair.saved },
+    { label: 'После', src: pair.after, value: pair.after },
+  ]
+  return (
+    <section aria-label="До и после" className="flex flex-col gap-2 rounded-lg border p-3 text-xs">
+      <h3 className="text-sm font-medium">До и после: выберите, какую сохранить</h3>
+      <div className="grid grid-cols-2 gap-2">
+        {sides.map((side) => {
+          const chosen = side.value === selected
+          return (
+            <button
+              key={side.label}
+              type="button"
+              aria-pressed={chosen}
+              className={`flex cursor-pointer flex-col gap-1 rounded-lg border p-2 text-left ${
+                chosen ? 'border-green-600 ring-2 ring-green-600' : ''
+              }`}
+              onClick={() => onSelect(side.value)}
+            >
+              <span className="text-sm font-medium">{side.label}</span>
+              <img
+                src={side.src}
+                alt={side.label}
+                className="h-36 w-full rounded-md bg-muted object-contain"
+              />
+              <span className="font-medium">{chosen ? '✓ Выбрана' : 'Выбрать'}</span>
+            </button>
+          )
+        })}
+      </div>
+    </section>
   )
 }
 
@@ -311,7 +365,7 @@ function FoundPictures(props: {
   )
 }
 
-function CheckResult({ check }: { check: Check }) {
+function CheckResult({ check, improved }: { check: Check; improved: boolean }) {
   return (
     <section aria-label="Проверка картинки" className="flex flex-col gap-2 rounded-lg border p-3 text-xs">
       <h3 className="text-sm font-medium">Проверка картинки: Gemma посмотрела и оценила</h3>
@@ -335,7 +389,7 @@ function CheckResult({ check }: { check: Check }) {
                     Попытка {index + 1}, {attempt.model}
                   </span>
                 )}
-                {attempt.model && index === check.best && <span className="font-medium">выбрана</span>}
+                {attempt.model && index === check.best && <span className="font-medium">лучшая</span>}
               </div>
               <p>{attempt.comment}</p>
             </div>
@@ -344,7 +398,9 @@ function CheckResult({ check }: { check: Check }) {
       </ol>
       {!check.good && (
         <p className="text-destructive">
-          Картинка не подходит. Создайте новую или загрузите другое фото.
+          {improved
+            ? 'Улучшить без ошибок не получилось, поэтому выбрана картинка «До». Можно попробовать ещё раз.'
+            : 'Картинка не подходит. Создайте новую или загрузите другое фото.'}
         </p>
       )}
     </section>
