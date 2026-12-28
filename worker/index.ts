@@ -1,7 +1,8 @@
 // Количества в базе хранятся в сотых долях: 150 = 1,5
 import { askAssistant } from './assistant'
 import { authenticate } from './auth'
-import { checkPicture, drawProduct, improvePhoto, type Drawing, type ProductInfo } from './draw'
+import { CommonsBusyError, findPictures } from './commons'
+import { checkPicture, drawProduct, GOOD_SCORE, improvePhoto, toBase64, type Drawing, type ProductInfo } from './draw'
 import { getStock, StockRoom } from './stock-room'
 
 export { StockRoom }
@@ -387,6 +388,28 @@ async function reviewPicture(request: Request, env: Env) {
   })
 }
 
+// Ищет фото товара в Wikimedia Commons. best — номер самой подходящей, -1 — ни одна не подошла
+async function findInCommons(request: Request, env: Env) {
+  const info = productInfo(await readJson(request))
+  const { query, pictures } = await findPictures(info, env).catch((error) => {
+    console.error(`Поиск картинок: ${error}`)
+    checkAiLimit(error)
+    if (error instanceof CommonsBusyError) {
+      throw new ApiError(503, 'Wikimedia Commons сейчас занята, попробуйте через минуту')
+    }
+    throw new ApiError(502, 'Не удалось найти картинки, попробуйте ещё раз')
+  })
+  const top = Math.max(...pictures.map((picture) => picture.score ?? -1))
+  return Response.json({
+    query,
+    best: top >= GOOD_SCORE ? pictures.findIndex((picture) => picture.score === top) : -1,
+    pictures: pictures.map(({ jpeg, ...picture }) => ({
+      ...picture,
+      picture: JPEG_URL + toBase64(jpeg),
+    })),
+  })
+}
+
 // Готовит картинку для просмотра в редакторе. В KV она попадёт, когда товар сохранят
 async function preparePicture(action: string, request: Request, env: Env) {
   const body = await readJson(request)
@@ -525,6 +548,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext) {
   }
   if (pathname === '/api/images/check' && method === 'POST') {
     return reviewPicture(request, env)
+  }
+  if (pathname === '/api/images/search' && method === 'POST') {
+    return findInCommons(request, env)
   }
   const imageKey = pathname.match(/^\/api\/images\/([^/]+)$/)?.[1]
   if (imageKey && method === 'GET') {

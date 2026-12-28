@@ -4,12 +4,23 @@ import { Button } from '@/components/ui/button'
 import { api, type Product } from '@/lib/api'
 
 type Source = { photo: string; square: string }
-type Kind = 'own' | 'improved' | 'drawn'
+type Kind = 'own' | 'improved' | 'drawn' | 'found'
 // Что сказала модель, которая посмотрела на картинки: все попытки и номер лучшей.
 // model пустая — картинку не рисовали, а только проверили.
 // picture null — модель не нарисовала, score null — проверить не получилось
 type Attempt = { model: string; picture: string | null; score: number | null; comment: string }
 type Check = { good: boolean; best: number; attempts: Attempt[] }
+// Картинки из Wikimedia Commons. best — номер самой подходящей, -1 — ни одна не подошла
+type FoundPicture = {
+  picture: string
+  title: string
+  page: string
+  author: string
+  license: string
+  score: number | null
+  comment: string
+}
+type Found = { query: string; best: number; pictures: FoundPicture[] }
 type Prepared = { picture: string; check: Check }
 
 // Рисует фото на canvas и возвращает JPEG в виде data:-строки
@@ -76,6 +87,7 @@ export function PictureField(props: {
   const [source, setSource] = useState<Source | null>(null)
   const [kind, setKind] = useState<Kind | null>(null)
   const [check, setCheck] = useState<Check | null>(null)
+  const [found, setFound] = useState<Found | null>(null)
   const [error, setError] = useState('')
 
   async function run(nextKind: Kind, getPicture: () => Promise<{ picture: string; check?: Check }>) {
@@ -85,6 +97,7 @@ export function PictureField(props: {
       const next = await getPicture()
       onChange(next.picture)
       setCheck(next.check ?? null)
+      setFound(null)
       setKind(nextKind)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -126,6 +139,30 @@ export function PictureField(props: {
     }
   }
 
+  function choose(picture: string) {
+    onChange(picture)
+    setCheck(null)
+    setKind('found')
+  }
+
+  // Подходящую картинку выбираем сразу, но человек может взять другую
+  async function search() {
+    if (!hasName()) return
+    onBusyChange(true)
+    setError('')
+    setCheck(null)
+    setFound(null)
+    try {
+      const next = await api<Found>('/images/search', 'POST', info)
+      setFound(next)
+      if (next.best >= 0) choose(next.pictures[next.best].picture)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      onBusyChange(false)
+    }
+  }
+
   function draw() {
     if (!hasName()) return
     void run('drawn', () => api<Prepared>('/images/draw', 'POST', info))
@@ -136,6 +173,7 @@ export function PictureField(props: {
     setSource(null)
     setKind(null)
     setCheck(null)
+    setFound(null)
     setError('')
   }
 
@@ -187,6 +225,9 @@ export function PictureField(props: {
           <Button type="button" size="sm" variant="outline" disabled={busy} onClick={draw}>
             {kind === 'drawn' ? 'Создать ещё раз' : 'Создать по описанию'}
           </Button>
+          <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void search()}>
+            {found ? 'Найти ещё раз' : 'Найти в интернете'}
+          </Button>
           {(value || product) && (
             <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void review()}>
               Проверить картинку
@@ -201,7 +242,72 @@ export function PictureField(props: {
         </div>
       </div>
       {check && !busy && <CheckResult check={check} />}
+      {found && !busy && (
+        <FoundPictures found={found} selected={value} onSelect={choose} onDraw={draw} />
+      )}
     </div>
+  )
+}
+
+function FoundPictures(props: {
+  found: Found
+  selected: string | null
+  onSelect: (picture: string) => void
+  onDraw: () => void
+}) {
+  const { found, selected, onSelect, onDraw } = props
+  return (
+    <section aria-label="Найденные картинки" className="flex flex-col gap-2 rounded-lg border p-3 text-xs">
+      <h3 className="text-sm font-medium">Найдено в Wikimedia Commons: {found.pictures.length}</h3>
+      <p className="text-muted-foreground">Запрос: {found.query}</p>
+      {found.pictures.length > 0 && (
+        <ul className="grid grid-cols-2 gap-2">
+          {found.pictures.map((item) => {
+            const chosen = item.picture === selected
+            return (
+              <li
+                key={item.page}
+                className={`flex min-w-0 flex-col gap-1 rounded-lg border p-2 wrap-break-word ${
+                  chosen ? 'border-green-600 ring-2 ring-green-600' : ''
+                }`}
+              >
+                <button
+                  type="button"
+                  aria-pressed={chosen}
+                  className="flex cursor-pointer flex-col gap-1 text-left"
+                  onClick={() => onSelect(item.picture)}
+                >
+                  <img
+                    src={item.picture}
+                    alt={item.title}
+                    className="h-28 w-full rounded-md bg-muted object-contain"
+                  />
+                  <Score score={item.score} />
+                  <span>{item.comment}</span>
+                  <span className="font-medium">{chosen ? '✓ Выбрана' : 'Выбрать'}</span>
+                </button>
+                <a
+                  href={item.page}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-muted-foreground underline"
+                >
+                  {[item.author, item.license].filter(Boolean).join(', ') || 'Источник'}
+                </a>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {found.best < 0 && (
+        <div className="flex flex-col items-start gap-2">
+          <p className="text-destructive">Ничего подходящего не нашлось. Можно нарисовать картинку.</p>
+          <Button type="button" size="sm" onClick={onDraw}>
+            Нарисовать по описанию
+          </Button>
+        </div>
+      )}
+    </section>
   )
 }
 

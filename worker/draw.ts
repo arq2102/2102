@@ -6,7 +6,7 @@ const TEXT_MODEL = '@cf/google/gemma-4-26b-a4b-it' // умеет и писать
 const KLEIN = '@cf/black-forest-labs/flux-2-klein-4b' // чистые картинки, умеет менять фото
 const SCHNELL = '@cf/black-forest-labs/flux-1-schnell' // лучше знает автоматы и другую модульную технику
 const DEV = '@cf/black-forest-labs/flux-2-dev' // самая точная, но в несколько раз дороже
-const GOOD_SCORE = 8
+export const GOOD_SCORE = 8
 
 const LOOKS = `How typical products look (European standards):
 - Автомат, автоматический выключатель: DIN-rail miniature circuit breaker. Narrow tall white plastic module, much taller than wide, stepped front profile, one small black toggle lever in the middle of the front, screw terminals at the top and bottom. One module per pole: 1 pole (default) = 1 narrow module with 1 lever; двухполюсный = 2 modules side by side with joined levers; трёхполюсный = 3.
@@ -68,7 +68,7 @@ type Painter = { model: string; draw: () => Promise<string> }
 
 type Content = string | ({ type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } })[]
 
-async function askGemma(system: string, content: Content, env: Env) {
+export async function askGemma(system: string, content: Content, env: Env) {
   const result = (await env.AI.run(TEXT_MODEL, {
     messages: [
       { role: 'system', content: system },
@@ -81,7 +81,7 @@ async function askGemma(system: string, content: Content, env: Env) {
   return ('choices' in result && result.choices[0]?.message?.content?.trim()) || ''
 }
 
-const productText = ({ name, description, category, color }: ProductInfo) =>
+export const productText = ({ name, description, category, color }: ProductInfo) =>
   name +
   (category && `, категория: ${category}`) +
   (color && `, цвет: ${color}`) +
@@ -157,7 +157,7 @@ export async function checkPicture(photo: Uint8Array<ArrayBuffer>, product: Prod
   return { good: verdict.score >= GOOD_SCORE, score: verdict.score, comment: verdict.comment }
 }
 
-const toBase64 = (bytes: Uint8Array) =>
+export const toBase64 = (bytes: Uint8Array) =>
   btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''))
 
 // Рисует товар по названию и описанию
