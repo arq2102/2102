@@ -1,9 +1,9 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router'
 import { ProductImage, StockBadge } from '@/components/dashboard'
 import { PictureCredit } from '@/components/PictureCredit'
-import { useStock } from '@/hooks/useStock'
-import { api, ApiError, formatNumber, type Product } from '@/lib/api'
+import { useProduct } from '@/hooks/useProduct'
+import { formatNumber } from '@/lib/api'
 
 // Страница одного товара: /product/5 → id = "5"
 export function ProductPage() {
@@ -18,52 +18,15 @@ export function ProductPage() {
 }
 
 function ProductDetails({ id }: { id: string }) {
-  const [saved, setSaved] = useState<Product | null>(null)
-  const [error, setError] = useState('')
-  // Остаток, новые картинки и сигнал «товары изменились» приходят по WebSocket
-  const { stocks, productsVersion, pictures } = useStock()
+  const { product, loading, error } = useProduct(id)
 
-  // Загружаем товар при открытии и каждый раз, когда товары изменили в редакторе
-  useEffect(() => {
-    let outdated = false
-    api<Product>(`/products/${encodeURIComponent(id)}`)
-      .then((product) => {
-        if (outdated) return
-        setSaved(product)
-        setError('')
-      })
-      .catch((e: unknown) => {
-        if (outdated) return
-        const notFound = e instanceof ApiError && e.status === 404
-        if (notFound) setSaved(null)
-        setError(notFound ? 'Товар не найден' : e instanceof Error ? e.message : String(e))
-      })
-    // Очистка: ответ на прежний запрос больше не нужен
-    return () => {
-      outdated = true
-    }
-  }, [id, productsVersion])
-
-  const name = saved?.name
+  const name = product?.name
   useEffect(() => {
     document.title = name ?? 'Склад электротоваров'
   }, [name])
 
-  if (!saved) {
-    return error ? (
-      <h1 className="text-2xl font-semibold">{error}</h1>
-    ) : (
-      <p className="text-sm text-muted-foreground">Загрузка…</p>
-    )
-  }
-
-  const stock = stocks[saved.id] ?? saved.stock
-  const product = {
-    ...saved,
-    stock,
-    low: stock < saved.minQty,
-    preview: pictures[saved.image],
-  }
+  if (loading) return <p className="text-sm text-muted-foreground">Загрузка…</p>
+  if (!product) return <h1 className="text-2xl font-semibold">{error}</h1>
 
   return (
     <div className="flex flex-col gap-6 sm:flex-row">
