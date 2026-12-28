@@ -1,7 +1,7 @@
 // Количества в базе хранятся в сотых долях: 150 = 1,5
 import { askAssistant } from './assistant'
 import { authenticate } from './auth'
-import { drawProduct, improvePhoto, type Drawing } from './draw'
+import { checkPicture, drawProduct, improvePhoto, type Drawing, type ProductInfo } from './draw'
 import { getStock, StockRoom } from './stock-room'
 
 export { StockRoom }
@@ -361,6 +361,32 @@ async function orDeletePicture<T>(key: string, env: Env, saving: Promise<T>) {
   }
 }
 
+function productInfo(body: Record<string, unknown>): ProductInfo {
+  return {
+    name: text(body.name, 'Название'),
+    description: text(body.description, 'Описание', false, 1000),
+    category: text(body.category, 'Категория', false),
+    color: text(body.color, 'Цвет', false),
+  }
+}
+
+// Модель смотрит на картинку товара и отвечает: тот ли это товар и что не так
+async function reviewPicture(request: Request, env: Env) {
+  const body = await readJson(request)
+  const info = productInfo(body)
+  const photo = parsePicture(body.photo)
+  const { good, score, comment } = await checkPicture(photo, info, env).catch((error) => {
+    console.error(`Workers AI (check): ${error}`)
+    checkAiLimit(error)
+    throw new ApiError(502, 'ИИ не смог проверить картинку, попробуйте ещё раз')
+  })
+  return Response.json({
+    good,
+    best: 0,
+    attempts: [{ model: '', picture: body.photo, score, comment }],
+  })
+}
+
 // Готовит картинку для просмотра в редакторе. В KV она попадёт, когда товар сохранят
 async function preparePicture(action: string, request: Request, env: Env) {
   const body = await readJson(request)
@@ -368,15 +394,7 @@ async function preparePicture(action: string, request: Request, env: Env) {
   if (action === 'improve') {
     drawing = improvePhoto(parsePicture(body.photo), env)
   } else {
-    drawing = drawProduct(
-      {
-        name: text(body.name, 'Название'),
-        description: text(body.description, 'Описание', false, 1000),
-        category: text(body.category, 'Категория', false),
-        color: text(body.color, 'Цвет', false),
-      },
-      env,
-    )
+    drawing = drawProduct(productInfo(body), env)
   }
   const { jpeg, good, best, attempts } = await drawing.catch((error) => {
     console.error(`Workers AI (${action}): ${error}`)
@@ -504,6 +522,9 @@ async function route(request: Request, env: Env, ctx: ExecutionContext) {
       throw new ApiError(426, 'Нужен WebSocket')
     }
     return stockRoom(ctx).fetch(request)
+  }
+  if (pathname === '/api/images/check' && method === 'POST') {
+    return reviewPicture(request, env)
   }
   const imageKey = pathname.match(/^\/api\/images\/([^/]+)$/)?.[1]
   if (imageKey && method === 'GET') {

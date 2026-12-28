@@ -46,7 +46,8 @@ Score from 0 to 10:
 - 7-8: this product, only small inaccuracies;
 - 4-6: similar, but wrong shape, wrong number of parts, wrong colour or impossible details;
 - 0-3: another object.
-Also lower the score for blur, cropped product, several products, hands, gibberish text.${ANSWER}`
+Also lower the score for blur, cropped product, several products, hands, gibberish text.
+If the product data names a colour, that colour is the correct one.${ANSWER}`
 
 export type ProductInfo = {
   name: string
@@ -146,6 +147,19 @@ export async function checkDrawing(jpeg: string, product: string, env: Env) {
   )
 }
 
+// Проверяет готовую картинку: своё фото или ту, что уже стоит у товара
+export async function checkPicture(photo: Uint8Array<ArrayBuffer>, product: ProductInfo, env: Env) {
+  // У настоящих марок бывают свои цвета и надписи, за это оценку не снижаем
+  const text =
+    `${productText(product)}. This may be a real photo: brand markings, printed ratings and ` +
+    'the usual variations between manufacturers are fine'
+  const verdict = await checkDrawing(toBase64(photo), text, env)
+  return { good: verdict.score >= GOOD_SCORE, score: verdict.score, comment: verdict.comment }
+}
+
+const toBase64 = (bytes: Uint8Array) =>
+  btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(''))
+
 // Рисует товар по названию и описанию
 export async function drawProduct(product: ProductInfo, env: Env) {
   const text = productText(product)
@@ -175,7 +189,7 @@ Score the second picture from 0 to 10: 9-10 the same product on a clean backgrou
 
 // Меняет на фото только фон и свет. Фото — JPEG не больше 512×512
 export async function improvePhoto(photo: Uint8Array<ArrayBuffer>, env: Env) {
-  const original = btoa(Array.from(photo, (byte) => String.fromCharCode(byte)).join(''))
+  const original = toBase64(photo)
   const improve = {
     model: 'FLUX.2 klein',
     draw: () => runFlux2(KLEIN, IMPROVE_PROMPT, env, photo),

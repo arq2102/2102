@@ -6,6 +6,7 @@ import { api, type Product } from '@/lib/api'
 type Source = { photo: string; square: string }
 type Kind = 'own' | 'improved' | 'drawn'
 // Что сказала модель, которая посмотрела на картинки: все попытки и номер лучшей.
+// model пустая — картинку не рисовали, а только проверили.
 // picture null — модель не нарисовала, score null — проверить не получилось
 type Attempt = { model: string; picture: string | null; score: number | null; comment: string }
 type Check = { good: boolean; best: number; attempts: Attempt[] }
@@ -39,6 +40,27 @@ async function readPhoto(file: File): Promise<Source> {
   }
 }
 
+// Картинка, которая сейчас показана в редакторе, в виде JPEG. Рисунки SVG модель не понимает
+async function shownPicture(src: string) {
+  const image = new Image()
+  image.src = src
+  await image.decode().catch(() => {
+    throw new Error('Не удалось открыть картинку')
+  })
+  const canvas = document.createElement('canvas')
+  canvas.width = canvas.height = 768
+  const context = canvas.getContext('2d')!
+  context.fillStyle = 'white'
+  context.fillRect(0, 0, 768, 768)
+  // Картинка помещается в квадрат целиком. У SVG без размеров берём квадрат
+  const width = image.naturalWidth || 768
+  const height = image.naturalHeight || 768
+  const scale = 768 / Math.max(width, height)
+  const [w, h] = [width * scale, height * scale]
+  context.drawImage(image, (768 - w) / 2, (768 - h) / 2, w, h)
+  return canvas.toDataURL('image/jpeg', 0.9)
+}
+
 // Выбор картинки. Результат живёт только на странице, пока не нажали «Сохранить»
 export function PictureField(props: {
   product: Product | null
@@ -50,6 +72,7 @@ export function PictureField(props: {
 }) {
   const { product, info, value, busy, onChange, onBusyChange } = props
   const fileInput = useRef<HTMLInputElement>(null)
+  const shown = useRef<HTMLDivElement>(null)
   const [source, setSource] = useState<Source | null>(null)
   const [kind, setKind] = useState<Kind | null>(null)
   const [check, setCheck] = useState<Check | null>(null)
@@ -80,11 +103,31 @@ export function PictureField(props: {
   const improve = (photo: string) =>
     run('improved', () => api<Prepared>('/images/improve', 'POST', { photo }))
 
-  function draw() {
-    if (!info.name.trim()) {
-      setError('Сначала введите название товара')
-      return
+  function hasName() {
+    if (info.name.trim()) return true
+    setError('Сначала введите название товара')
+    return false
+  }
+
+  // Картинку не меняет, только показывает оценку
+  async function review() {
+    const src = shown.current?.querySelector('img')?.src
+    if (!src || !hasName()) return
+    onBusyChange(true)
+    setError('')
+    setCheck(null)
+    try {
+      const photo = await shownPicture(src)
+      setCheck(await api<Check>('/images/check', 'POST', { ...info, photo }))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      onBusyChange(false)
     }
+  }
+
+  function draw() {
+    if (!hasName()) return
     void run('drawn', () => api<Prepared>('/images/draw', 'POST', info))
   }
 
@@ -99,7 +142,7 @@ export function PictureField(props: {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex gap-3">
-        <div className="flex w-32 shrink-0 flex-col gap-1">
+        <div ref={shown} className="flex w-32 shrink-0 flex-col gap-1">
           {value || product ? (
             <ProductImage
               product={{ sku: '', image: '', ...product, preview: value ?? product?.preview }}
@@ -144,6 +187,11 @@ export function PictureField(props: {
           <Button type="button" size="sm" variant="outline" disabled={busy} onClick={draw}>
             {kind === 'drawn' ? 'Создать ещё раз' : 'Создать по описанию'}
           </Button>
+          {(value || product) && (
+            <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void review()}>
+              Проверить картинку
+            </Button>
+          )}
           {value && (
             <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={reset}>
               {product ? 'Вернуть прежнюю' : 'Убрать картинку'}
@@ -176,10 +224,12 @@ function CheckResult({ check }: { check: Check }) {
             <div className="min-w-0 flex-1 wrap-break-word">
               <div className="flex flex-wrap items-center gap-x-2">
                 <Score score={attempt.score} />
-                <span className="text-muted-foreground">
-                  Попытка {index + 1}, {attempt.model}
-                </span>
-                {index === check.best && <span className="font-medium">выбрана</span>}
+                {attempt.model && (
+                  <span className="text-muted-foreground">
+                    Попытка {index + 1}, {attempt.model}
+                  </span>
+                )}
+                {attempt.model && index === check.best && <span className="font-medium">выбрана</span>}
               </div>
               <p>{attempt.comment}</p>
             </div>
@@ -188,7 +238,7 @@ function CheckResult({ check }: { check: Check }) {
       </ol>
       {!check.good && (
         <p className="text-destructive">
-          Хорошей картинки не получилось. Создайте ещё раз или загрузите своё фото.
+          Картинка не подходит. Создайте новую или загрузите другое фото.
         </p>
       )}
     </section>
@@ -200,7 +250,7 @@ function Score({ score }: { score: number | null }) {
   // С 8 баллов картинка считается хорошей, так же решает сервер
   return (
     <span className={`text-sm font-semibold ${score >= 8 ? 'text-green-700' : 'text-destructive'}`}>
-      {score} из 10
+      {score} из 10: {score >= 8 ? 'тот товар' : score >= 4 ? 'есть замечания' : 'не тот товар'}
     </span>
   )
 }
