@@ -28,6 +28,10 @@ function ProductDetails({ id }: { id: string }) {
   const name = product?.name
   useEffect(() => {
     document.title = name ?? 'Склад электротоваров'
+    // Очистка: уходим со страницы — название товара на вкладке больше не нужно
+    return () => {
+      document.title = 'Склад электротоваров'
+    }
   }, [name])
 
   if (loading) return <p className="text-sm text-muted-foreground">Загрузка…</p>
