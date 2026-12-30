@@ -2,16 +2,21 @@ import { useEffect, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router'
 import { ProductImage, StockBadge } from '@/components/dashboard'
 import { PictureCredit } from '@/components/PictureCredit'
+import { useNextProductId } from '@/hooks/useNextProductId'
 import { useProduct } from '@/hooks/useProduct'
 import { formatNumber } from '@/lib/api'
 
 // Страница одного товара: /product/5 → id = "5"
 export function ProductPage() {
   const { id = '' } = useParams()
+  const nextId = useNextProductId(id)
   // key: для другого товара React создаёт страницу заново, без данных прежнего
   return (
     <main className="mx-auto flex max-w-5xl flex-col gap-4 p-4">
-      <Link to="/">← Все товары</Link>
+      <nav className="flex flex-wrap justify-between gap-x-4 gap-y-2">
+        <Link to="/">← Все товары</Link>
+        {nextId !== null && <Link to={`/product/${nextId}`}>Следующий товар →</Link>}
+      </nav>
       <ProductDetails key={id} id={id} />
     </main>
   )
